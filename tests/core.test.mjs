@@ -25,7 +25,7 @@ t('inbox, profile, projects', () => {
   assert.deepEqual(C.migrateDoc('inbox', { items: [{ id: 1 }] }).items, [{ id: 1 }]);
   assert.equal(C.migrateDoc('inbox', {}).schemaVersion, 2);
   assert.equal(C.emptyDoc('profile').schemaVersion, 1);
-  assert.deepEqual(C.emptyDoc('projects').items, []);
+  assert.deepEqual(C.emptyDoc('projects').items, []); assert.deepEqual(C.emptyDoc('projects').goals, []);
 });
 t('migration is idempotent and leaves unknown doc ids alone', () => {
   const a = C.migrateDoc('d-2026-12-03', { plan: [] }); assert.deepEqual(C.migrateDoc('d-2026-12-03', a), a);
@@ -109,5 +109,24 @@ t('progress: confirmed only, assumed never counts, missed days add nothing', () 
 t('freeGaps', () => {
   const days = { '2026-12-10': C.migrateDoc('d-2026-12-10', { plan: [{ id: 'a', s: 600, e: 690, c: 'home' }, { id: 'b', s: 700, e: 715, c: 'home' }] }) };
   assert.deepEqual(C.freeGaps(days, '2026-12-10', TZ, null), [{ s: 480, e: 600 }, { s: 715, e: 1380 }]);
+});
+t('projects v1 → v2 gains goals and tasks, keeps everything', () => {
+  const m = C.migrateDoc('projects', { schemaVersion: 1, items: [{ id: 'p', name: 'Course', focus: true, extra: 1 }] });
+  assert.equal(m.schemaVersion, 2); assert.deepEqual(m.goals, []); assert.deepEqual(m.items[0].tasks, []); assert.equal(m.items[0].extra, 1);
+});
+t('openTasks: focus first, skips done and paused', () => {
+  const pr = { items: [
+    { id: 'a', name: 'Side', focus: false, tasks: [{ id: 1, t: 'x' }] },
+    { id: 'b', name: 'Main', focus: true, cats: ['study'], tasks: [{ id: 2, t: 'y', done: true }, { id: 3, t: 'z', dur: 30 }] },
+    { id: 'c', name: 'Paused', status: 'paused', tasks: [{ id: 4, t: 'w' }] }] };
+  assert.deepEqual(C.openTasks(pr).map(t => t.id), [3, 1]);
+  assert.equal(C.openTasks(pr)[0].project, 'Main');
+  assert.equal(C.tasksDone(pr.items[1]), 1);
+});
+t('placeTasks: first fit in order, snaps, breather, reports what did not fit', () => {
+  const gaps = [{ s: 607, e: 700 }, { s: 720, e: 900 }];
+  const r = C.placeTasks(gaps, [{ id: 'a', dur: 60 }, { id: 'b', dur: 100 }, { id: 'c', dur: 45 }, { id: 'd', dur: 240 }], 15);
+  assert.deepEqual(r.placed, [{ id: 'a', s: 615, e: 675 }, { id: 'b', s: 720, e: 825 }, { id: 'c', s: 840, e: 885 }]);
+  assert.deepEqual(r.unplaced, ['d']);
 });
 console.log(n + ' tests passed');

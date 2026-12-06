@@ -65,22 +65,26 @@ export function onboardProposal(turns, ctx) {
 From the get-to-know-you conversation, propose a setup the person will accept or reject item by item.
 - summary: 2 to 4 sentences, second person ("You..."), about who they are and what matters now. Factual, kind, no praise.
 - roles: short labels (e.g. "Trader", "Course creator").
-- projects: every project or life area they named, at most 6. Mark at most 3 as focus (the 12-week goals). weeklyHours is a realistic intention, not a stretch; 0 if unknown. category must be one of the existing categories or one you add in newCategories. nextStep is one concrete first action under 12 words.
+- goals: their 12-week goals, at most 3, each a short outcome they would recognise ("Launch course module one"), with one line on why it matters to them.
+- projects: every project or life area they named, at most 6. goal is the exact name of the goal it serves, or "" if none. Mark at most 3 as focus. weeklyHours is a realistic intention, not a stretch; 0 if unknown. category must be one of the existing categories or one you add in newCategories. nextStep is one concrete first action under 12 words.
+- tasks (inside each project): the map they will pick from each day instead of planning from scratch. 3 to 8 small, concrete next tasks in a sensible order, each doable in one sitting (15 to 120 minutes, give minutes). Start each with a verb. Don't invent facts about their work; keep tasks generic where you don't know.
 - newCategories: only categories their life needs that are missing (at most 3).
 - dayTemplate: their typical weekday as blocks that do not overlap, start and end as 24-hour "HH:MM". Blocks may cross midnight (end earlier than start means next day). For anything tied to the New York market, set nyTime true and give the times in New York time (e.g. 09:30); otherwise give local time and nyTime false. Leave unknown parts of the day free rather than inventing.
 - note: one sentence on anything you were unsure about, or "".
 ${ctxLine(ctx)}`,
     messages: [{ role: 'user', content: 'Here is our conversation:\n\n' + transcript }],
-    maxTokens: 4000,
+    maxTokens: 8000,
     effort: 'medium',
     schema: {
       type: 'object', additionalProperties: false,
-      required: ['summary', 'roles', 'projects', 'newCategories', 'dayTemplate', 'note'],
+      required: ['summary', 'roles', 'goals', 'projects', 'newCategories', 'dayTemplate', 'note'],
       properties: {
         summary: { type: 'string' },
         roles: { type: 'array', items: { type: 'string' } },
-        projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'goal', 'focus', 'weeklyHours', 'category', 'nextStep'],
-          properties: { name: { type: 'string' }, goal: { type: 'string' }, focus: { type: 'boolean' }, weeklyHours: { type: 'number' }, category: { type: 'string' }, nextStep: { type: 'string' } } } },
+        goals: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'why'], properties: { name: { type: 'string' }, why: { type: 'string' } } } },
+        projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'goal', 'focus', 'weeklyHours', 'category', 'nextStep', 'tasks'],
+          properties: { name: { type: 'string' }, goal: { type: 'string' }, focus: { type: 'boolean' }, weeklyHours: { type: 'number' }, category: { type: 'string' }, nextStep: { type: 'string' },
+            tasks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'minutes'], properties: { name: { type: 'string' }, minutes: { type: 'number' } } } } } } },
         newCategories: { type: 'array', items: { type: 'string' } },
         dayTemplate: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'category', 'start', 'end', 'nyTime'],
           properties: { name: { type: 'string' }, category: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, nyTime: { type: 'boolean' } } } },
@@ -137,5 +141,65 @@ ${r.trader ? 'They are a day trader; keep the trading session and the hour befor
           properties: { name: { type: 'string' }, category: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, why: { type: 'string' } } } }
       }
     }
+  };
+}
+
+// Plan my day: pick a few tasks from their map and inbox for the free time. The app places them; the person ticks.
+export function cleanPlan(b) {
+  const r = b && typeof b.plan === 'object' ? b.plan : {};
+  const list = (a, n, f) => (Array.isArray(a) ? a : []).slice(0, n).map(f).filter(Boolean);
+  return {
+    date: clip(r.date, 40), better: clip(r.better, 400), trader: !!r.trader,
+    gaps: list(r.gaps, 12, x => clip(x, 20)), freeMin: Math.max(0, Math.min(1440, +r.freeMin || 0)),
+    planned: list(r.planned, 20, x => clip(x, 80)),
+    goals: list(r.goals, 3, x => clip(x, 100)),
+    candidates: list(r.candidates, 60, x => x && clip(x.ref, 40) && clip(x.name, 120) ? { ref: clip(x.ref, 40), name: clip(x.name, 120), project: clip(x.project, 60), goal: clip(x.goal, 100), minutes: Math.max(15, Math.min(240, +x.minutes || 60)), focus: !!x.focus, due: !!x.due } : null)
+  };
+}
+export function planJob(r) {
+  const lines = r.candidates.map(c => `${c.ref} | ${c.name} | ${c.minutes} min | ${c.project || 'Inbox'}${c.goal ? ' → ' + c.goal : ''}${c.focus ? ' | focus' : ''}${c.due ? ' | due' : ''}`);
+  return {
+    tier: 'quick',
+    system: `${VOICE}
+
+You help plan one day. The person picks from their own map of tasks instead of planning from scratch. Choose a few tasks for the free time.
+- Fit inside the free time with room to breathe: aim for about 70% of it, never more.
+- Prefer tasks marked due, then focus projects, then the earliest open tasks of a project (they are listed in order). Spread across projects only when there's room; one project done well beats three touched.
+- Order picks the way the day should run (deep work earlier when possible).
+- Each pick gets a one-line why, specific to the task. No pressure language.
+- note: one calm sentence about the day, or "".
+${r.trader ? 'They are a day trader; the market session and the hour before it are already blocked.' : ''}`,
+    messages: [{ role: 'user', content: `Day: ${r.date}.
+Free time: ${r.gaps.join(', ') || 'none'} (${r.freeMin} min in total).
+Already planned: ${r.planned.join('; ') || 'nothing'}.
+12-week goals: ${r.goals.join('; ') || 'not set'}.
+They said this would make today better: ${r.better || '(nothing noted)'}
+Open tasks (ref | task | length | project → goal):
+${lines.join('\n') || '(none)'}` }],
+    maxTokens: 1500,
+    schema: {
+      type: 'object', additionalProperties: false, required: ['picks', 'note'],
+      properties: {
+        picks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ref', 'why'], properties: { ref: { type: 'string' }, why: { type: 'string' } } } },
+        note: { type: 'string' }
+      }
+    }
+  };
+}
+
+// Suggest the next tasks for one project (when the map runs thin).
+export function cleanProject(b) {
+  const p = b && typeof b.project === 'object' ? b.project : {};
+  return { name: clip(p.name, 60), goal: clip(p.goal, 160), done: (Array.isArray(p.done) ? p.done : []).slice(-15).map(x => clip(x, 100)), open: (Array.isArray(p.open) ? p.open : []).slice(0, 20).map(x => clip(x, 100)), about: clip(b && b.about, 500) };
+}
+export function projectTasksJob(p) {
+  return {
+    tier: 'quick',
+    system: `${VOICE}
+
+Suggest the next small tasks for one project. 3 to 6 tasks, in a sensible order, each doable in one sitting (15 to 120 minutes, give minutes), each starting with a verb. Don't repeat open or done tasks. Don't invent facts; keep tasks generic where you don't know.`,
+    messages: [{ role: 'user', content: `About them: ${p.about || 'unknown'}\nProject: ${p.name}\nGoal: ${p.goal || 'not set'}\nDone so far: ${p.done.join('; ') || 'nothing yet'}\nStill open: ${p.open.join('; ') || 'nothing'}` }],
+    maxTokens: 800,
+    schema: { type: 'object', additionalProperties: false, required: ['tasks'], properties: { tasks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'minutes'], properties: { name: { type: 'string' }, minutes: { type: 'number' } } } } } }
   };
 }
