@@ -219,4 +219,27 @@ t('notifications: back-to-back blocks share one message; events get a heads-up',
   assert.equal(C.eventMessage(ev.find(e => e.key.endsWith('c:start')), days, () => 'X').title, 'Dentist at 3 pm');
   assert.equal(C.eventMessage(ev.find(e => e.key.endsWith('b:end')), days, () => 'X', true), null);
 });
+t('late nights: window runs to sleep or 2 am, times after midnight fit, blocks move to the next day', () => {
+  const days = { '2026-12-07': C.migrateDoc('d-2026-12-07', { plan: [{ id: 's', s: 1530, e: 1980, c: 'sleep' }] }), '2026-12-08': C.migrateDoc('d-2026-12-08', {}) };
+  assert.deepEqual(C.dayWindow(days, '2026-12-07', TZ, null, 1380), { from: 1380, to: 1530 });
+  assert.deepEqual(C.dayWindow(days, '2026-12-08', TZ, null, 600), { from: 600, to: 1560 });
+  const r = C.fitPlanBlocks([{ s: 1380, e: 1530 }], [{ ref: 'a', start: '23:15', end: '00:15' }, { ref: 'b', start: '00:30', end: '01:15' }], () => 45);
+  assert.deepEqual(r.placed, [{ ref: 'a', s: 1395, e: 1455 }, { ref: 'b', s: 1470, e: 1515 }]);
+  assert.deepEqual(C.splitKey('2026-12-07', 1470, 1515), { key: '2026-12-08', s: 30, e: 75 });
+  assert.deepEqual(C.splitKey('2026-12-07', 1395, 1455), { key: '2026-12-07', s: 1395, e: 1455 });
+});
+t('parseWindow: clear start and end only, past midnight when it crosses', () => {
+  assert.deepEqual(C.parseWindow('plan 11 pm to 1 am'), { s: 1380, e: 1500 });
+  assert.deepEqual(C.parseWindow('11pm-1am'), { s: 1380, e: 1500 });
+  assert.deepEqual(C.parseWindow('from 22:30 until 00:30'), { s: 1350, e: 1470 });
+  assert.deepEqual(C.parseWindow('11 to 1 am'), { s: 1380, e: 1500 });
+  assert.deepEqual(C.parseWindow('6 pm to 8 pm please'), { s: 1080, e: 1200 });
+  assert.equal(C.parseWindow('between 2 and 4'), null);
+  assert.equal(C.parseWindow('after 9 pm'), null);
+  assert.equal(C.parseWindow('move gym later'), null);
+});
+t('week: an event that crosses midnight keeps its real length', () => {
+  const r = C.fitWeekPlan({ '2026-12-07': [{ s: 1320, e: 1560 }] }, [], [{ day: '2026-12-07', name: 'Call', start: '23:30', end: '00:30' }], () => 0);
+  assert.deepEqual(r.events, [{ day: '2026-12-07', name: 'Call', s: 1410, e: 1470 }]);
+});
 console.log(n + ' tests passed');

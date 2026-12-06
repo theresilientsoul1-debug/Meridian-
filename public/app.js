@@ -1195,9 +1195,9 @@ function openItem(id) {
     <div class="sheet-foot"><button type="button" class="btn-text danger" data-x="del">Delete</button><button type="button" class="btn-text" data-x="keep">Keep in inbox</button><span class="grow"></span><button type="button" class="btn-primary" data-x="sched">Schedule</button></div>`, sh => {
     let c = it.c;
     const fill = () => {
-      const k = sh.querySelector('#it-day').value, dur = +sh.querySelector('#it-dur').value, busy = occ(k, 'plan');
+      const k = sh.querySelector('#it-day').value, dur = +sh.querySelector('#it-dur').value;
       let opts = ''; const from = k === t ? Math.ceil(now().min / 15) * 15 : 0; const best = firstFree(k, dur);
-      for (let s = from; s + dur <= MIN; s += 15) if (!C.clash(busy, s, s + dur)) opts += `<option value="${s}"${s === best ? ' selected' : ''}>${fmtR(s, s + dur)}</option>`;
+      for (const s of freeStarts(k, dur, from)) opts += `<option value="${s}"${s === best ? ' selected' : ''}>${fmtR(s, s + dur)}${s >= MIN ? ' (after midnight)' : ''}</option>`;
       sh.querySelector('#it-at').innerHTML = opts || '<option value="">No free time that day</option>';
     };
     fill(); sh.querySelector('#it-day').onchange = fill; sh.querySelector('#it-dur').onchange = fill;
@@ -1209,7 +1209,7 @@ function openItem(id) {
       if (x === 'keep') { sheetRoot.innerHTML = ''; change(['inbox'], upd); }
       if (x === 'sched') {
         const at = sh.querySelector('#it-at').value; if (at === '') { const e2 = sh.querySelector('#it-err'); e2.hidden = false; e2.textContent = 'No free time that day. Try another day or a shorter length.'; return; }
-        const k = sh.querySelector('#it-day').value, s = +at, dur = +sh.querySelector('#it-dur').value;
+        const dur = +sh.querySelector('#it-dur').value, pos = C.splitKey(sh.querySelector('#it-day').value, +at, +at + dur), k = pos.key, s = pos.s;
         upd(); const blk = { id: newId(), s, e: s + dur, c: it.c || S.settings.lastCat || 'study', t: it.t };
         sheetRoot.innerHTML = ''; S.sel = k;
         change(['d-' + k, 'inbox'], () => { ensureDay(k).plan.push(blk); logIt(k, 'created', blk, { from: 'inbox' }); S.inbox.items = S.inbox.items.filter(i => i.id !== id); }, it.t + ' · ' + (relLabel(k) || shortDate(k)) + ' ' + fmtR(s, s + dur));
@@ -1425,7 +1425,7 @@ function lifeInfo(n) {
   const kindName = { me: 'You', goal: 'Goal', proj: 'Project', sub: 'Sub-project', task: 'Task' }[n.kind];
   const act = n.kind === 'goal' ? `<button type="button" class="btn-ghost" data-life="edit-goal" data-id="${n.id}">Open goal</button>`
     : n.kind === 'proj' || n.kind === 'sub' ? `<button type="button" class="btn-ghost" data-life="open" data-id="${n.id}">Open</button>`
-    : n.kind === 'task' ? `<button type="button" class="btn-ghost" data-lg-done="${n.pid}:${n.tid}">${n.done ? 'Not done' : 'Mark done'}</button><button type="button" class="btn-text" data-life="open" data-id="${n.pid}">Project</button>` : '';
+    : n.kind === 'task' ? `${n.done ? '' : `<button type="button" class="btn-primary" data-sched="${n.pid}:${n.tid}">Schedule</button>`}<button type="button" class="btn-ghost" data-lg-done="${n.pid}:${n.tid}">${n.done ? 'Not done' : 'Mark done'}</button><button type="button" class="btn-text" data-life="open" data-id="${n.pid}">Project</button>` : '';
   el.innerHTML = `<span class="lg-txt"><span class="lg-k">${kindName}</span> <b>${esc(n.label)}</b>${n.sub ? `<br><span class="note num">${esc(n.sub)}</span>` : ''}</span>${act}`;
 }
 function renderLife() {
@@ -1458,10 +1458,10 @@ function renderLife() {
     `<div class="row-actions"><button type="button" class="btn-ghost" data-life="add-goal">+ Goal</button><button type="button" class="btn-ghost" data-life="plan">Plan my day</button><button type="button" class="btn-ghost" data-life="plan-week">Plan my week</button></div>`;
 }
 function projBlock(p, m, isSub) {
-  const open = (p.tasks || []).filter(t => !t.done), dn = C.tasksDone(p);
+  const open = (p.tasks || []).filter(t => !t.done), dn = C.tasksDone(p), onDial = plannedTaskRefs();
   return `<div class="proj${isSub ? ' sub' : ''}"><div class="proj-h"><span class="dot" style="background:${cat(p.cats && p.cats[0]).color}"></span><span class="name">${isSub ? '<span class="note">↳ </span>' : ''}${esc(p.name)}${p.focus ? ' <span class="note">· focus</span>' : ''}${p.status === 'paused' ? ' <span class="note">· paused</span>' : ''}</span><span class="meta">${fmtD(m)}${dn ? ' · ' + dn + ' done' : ''}</span><button type="button" class="btn-text" data-life="open" data-id="${p.id}">Open</button></div>
     ${p.goal ? `<div class="note">${esc(p.goal)}</div>` : ''}
-    ${open.slice(0, 4).map(t => `<label class="task"><input type="checkbox" data-tdone="${p.id}:${t.id}"><span class="tt">${esc(t.t)}</span><span class="dur">${fmtD(t.dur || 60)}</span></label>`).join('')}
+    ${open.slice(0, 4).map(t => `<label class="task"><input type="checkbox" data-tdone="${p.id}:${t.id}"><span class="tt">${esc(t.t)}</span><span class="dur">${fmtD(t.dur || 60)}</span><button type="button" class="btn-text sched-btn" data-sched="${p.id}:${t.id}" aria-label="Put ${esc(t.t)} on the dial">${onDial.has('t:' + p.id + ':' + t.id) ? 'On dial' : 'Schedule'}</button></label>`).join('')}
     ${open.length > 4 ? `<button type="button" class="btn-text" data-life="open" data-id="${p.id}" style="justify-self:start">${open.length - 4} more</button>` : ''}
     ${!open.length ? '<p class="note">No open tasks. Open the project to add some, or let Meridian suggest the next ones.</p>' : ''}</div>`;
 }
@@ -1474,6 +1474,60 @@ document.addEventListener('click', e => {
   }
   const d = e.target.closest('[data-lg-done]'); if (d) { const [pid, tid] = d.dataset.lgDone.split(':'); const p = projItems().find(x => x.id === pid), tk = p && (p.tasks || []).find(x => x.id === tid); if (tk) toggleTaskDone(pid, tid, !tk.done); }
 });
+// Put one task from your map on the dial yourself: pick a day, a start and a length. Times run past midnight (late nights).
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-sched]'); if (!b || b.closest('#sheet-root')) return;
+  e.preventDefault(); const [pid, tid] = b.dataset.sched.split(':'); openScheduleTask(pid, tid);
+});
+function taskOnDials(pid, tid) {
+  const t = todayKey(), out = [];
+  for (let i = -1; i < 15; i++) { const k = addDays(t, i); for (const b of (S.days[k] && S.days[k].plan) || []) if (b.task && b.task.p === pid && b.task.id === tid) out.push({ k, b }); }
+  return out;
+}
+// Starts that don't clash on day k, from `from` up to 4 am the next morning (minutes past 1440 = after midnight).
+function freeStarts(k, dur, from) {
+  const busy = occ(k, 'plan').concat(occ(addDays(k, 1), 'plan').map(b => ({ ...b, s: b.s + MIN, e: b.e + MIN }))), out = [];
+  for (let s = from; s + dur <= MIN + 240; s += 15) if (s < MIN + 240 && !C.clash(busy, s, s + dur)) out.push(s);
+  return out;
+}
+function openScheduleTask(pid, tid) {
+  const p = projItems().find(x => x.id === pid), tk = p && (p.tasks || []).find(x => x.id === tid); if (!tk) return;
+  const t = todayKey(), base = S.sel >= t ? S.sel : t, days = Array.from({ length: 14 }, (_, i) => addDays(t, i));
+  if (!days.includes(base)) days.push(base);
+  const durs = [15, 30, 45, 60, 75, 90, 120, 150, 180, 240], d0 = Math.min(240, Math.max(15, Math.round((tk.dur || 60) / 15) * 15));
+  if (!durs.includes(d0)) { durs.push(d0); durs.sort((a, b) => a - b); }
+  const already = taskOnDials(pid, tid);
+  openSheet(`<div><h3>Schedule task</h3><div class="sub">${esc(p.name)}</div></div>
+    <div class="field"><span class="lab">Task</span><div class="t">${esc(tk.t)}</div></div>
+    ${already.length ? `<p class="note">Already on your dial: ${already.map(x => esc(relLabel(x.k) || shortDate(x.k)) + ' ' + fmtR(x.b.s, x.b.e)).join(', ')}. Scheduling adds another block.</p>` : ''}
+    <div class="two"><div class="field"><label for="st-day">Day</label><select id="st-day">${days.map(k => `<option value="${k}"${k === base ? ' selected' : ''}>${relLabel(k) || longDate(k)}</option>`).join('')}</select></div>
+      <div class="field"><label for="st-dur">Length</label><select id="st-dur">${durs.map(d => `<option value="${d}"${d === d0 ? ' selected' : ''}>${fmtD(d)}</option>`).join('')}</select></div></div>
+    <div class="field"><label for="st-at">Start</label><select id="st-at"></select><div class="note" id="st-hint"></div></div>
+    <div class="err" id="st-err" hidden></div>
+    <div class="sheet-foot"><button type="button" class="btn-text" data-x="cancel">Cancel</button><span class="grow"></span><button type="button" class="btn-primary" data-x="go">Put on dial</button></div>`, sh => {
+    const fill = () => {
+      const k = sh.querySelector('#st-day').value, dur = +sh.querySelector('#st-dur').value, n = now();
+      const from = k === n.key ? Math.ceil(n.min / 15) * 15 : 360, list = freeStarts(k, dur, from);
+      const prev = +sh.querySelector('#st-at').value, best = list.includes(prev) ? prev : (list.find(s => s >= 600) ?? list[0]);
+      sh.querySelector('#st-at').innerHTML = list.map(s => `<option value="${s}"${s === best ? ' selected' : ''}>${fmtR(s, s + dur)}${s >= MIN ? ' (after midnight)' : ''}</option>`).join('') || '<option value="">Nothing free that long</option>';
+      sh.querySelector('#st-hint').textContent = list.length ? 'Only free times are listed, up to 4 am.' : 'Try a shorter length or another day.';
+    };
+    fill(); sh.querySelector('#st-day').onchange = fill; sh.querySelector('#st-dur').onchange = fill;
+    sh.addEventListener('click', e => {
+      const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return;
+      if (x === 'cancel') { sheetRoot.innerHTML = ''; return; }
+      const at = sh.querySelector('#st-at').value;
+      if (at === '') { const er = sh.querySelector('#st-err'); er.hidden = false; er.textContent = 'Nothing free that long on this day. Try a shorter length or another day.'; return; }
+      const k = sh.querySelector('#st-day').value, dur = +sh.querySelector('#st-dur').value, pos = C.splitKey(k, +at, +at + dur);
+      const p2 = projItems().find(x2 => x2.id === pid), tk2 = p2 && (p2.tasks || []).find(x2 => x2.id === tid); if (!tk2) { sheetRoot.innerHTML = ''; return; }
+      if (C.clash(occ(pos.key, 'plan'), pos.s, pos.e)) { fill(); return; }
+      const blk = { id: newId(), s: pos.s, e: pos.e, c: (p2.cats && p2.cats[0]) || S.settings.lastCat || (cats()[0] || {}).id, t: tk2.t.slice(0, 60), task: { p: pid, id: tid } };
+      sheetRoot.innerHTML = ''; S.sel = pos.key; S.view = 'day';
+      change(['d-' + pos.key], () => { ensureDay(pos.key).plan.push(blk); logIt(pos.key, 'created', blk, { from: 'map' }); }, tk2.t.slice(0, 40) + ' · ' + (relLabel(pos.key) || shortDate(pos.key)) + ' ' + fmtR(pos.s, pos.e));
+      ink(blk.id);
+    });
+  });
+}
 // Restructure the whole map with AI: rereads what you already told Meridian, asks nothing twice.
 function openRestructure() {
   S.projects ||= C.emptyDoc('projects');
@@ -1716,15 +1770,22 @@ function openPlanDay(k) {
   const cands = planCandidates(k), byRef = Object.fromEntries(cands.map(c => [c.ref, c]));
   const turns = []; let mine = [], busy = false, aiOff = false;
   const hmTxt = m => pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60);
-  const myBlocks = () => (S.days[k] && S.days[k].plan || []).filter(b => mine.includes(b.id));
+  // The plan can run past midnight (late sessions): blocks after midnight live on the next day's dial.
+  const k2 = addDays(k, 1), both = [k, k2];
+  const myBlocks = () => both.flatMap(kk => ((S.days[kk] && S.days[kk].plan) || []).filter(b => mine.includes(b.id)).map(b => kk === k ? b : { ...b, s: b.s + MIN, e: b.e + MIN }));
   const sync = () => { mine = myBlocks().map(b => b.id); };          // Undo elsewhere may have taken some away
   const refOf = b => b.task ? 't:' + b.task.p + ':' + b.task.id : b.inboxRef ? 'i:' + b.inboxRef : '';
-  // Free time as if the AI's own blocks weren't there, so it can rearrange them.
-  const gapsNow = () => {
-    const n = now(), from = k === n.key ? Math.max(600, Math.ceil((n.min + 5) / 15) * 15) : 600; if (from >= 1380) return [];
-    const d = S.days[k], days = d ? { ...S.days, [k]: { ...d, plan: d.plan.filter(b => !mine.includes(b.id)) } } : S.days;
-    return C.freeGaps(days, k, TZ, n, from, 1380, 15);
+  // Free time as if the AI's own blocks weren't there, from now (or 10 am) until you sleep, or 2 am.
+  // Say a window ("11 pm to 1 am") and Meridian plans only inside it, even past your planned sleep; blocks you have there still count.
+  let win = null;
+  const winNow = () => {
+    const n = now(), nowFrom = k === n.key ? Math.ceil((n.min + 5) / 15) * 15 : 0, days = { ...S.days };
+    for (const kk of both) if (S.days[kk]) days[kk] = { ...S.days[kk], plan: S.days[kk].plan.filter(b => !mine.includes(b.id)) };
+    if (win) return { days, n, from: Math.max(win.s, nowFrom), to: win.e };
+    return { days, n, ...C.dayWindow(days, k, TZ, n, Math.max(600, nowFrom)) };
   };
+  const gapsNow = () => { const w = winNow(); return w.from >= w.to ? [] : C.freeGaps(w.days, k, TZ, w.n, w.from, w.to, 15); };
+  const winTxt = () => { const w = winNow(); return w.from >= w.to ? '' : fmtT(w.from % MIN) + ' to ' + fmtT(w.to % MIN); };
   const title = relLabel(k) ? relLabel(k).toLowerCase() : shortDate(k);
   openSheet(`<div><h3>Plan ${title}</h3><div class="sub" id="pc-sub"></div></div>
     <div class="chat" id="pc-chat" aria-live="polite"></div>
@@ -1734,7 +1795,7 @@ function openPlanDay(k) {
     const draw = waiting => {
       sync();
       const g = gapsNow(), free = g.reduce((a, x) => a + x.e - x.s, 0), used = myBlocks().reduce((a, b) => a + b.e - b.s, 0);
-      sh.querySelector('#pc-sub').textContent = free ? fmtD(Math.max(0, free - used)) + ' free between 10 am and 11 pm' + (used ? ' · ' + fmtD(used) + ' planned by Meridian' : '') : 'No free time left between 10 am and 11 pm';
+      sh.querySelector('#pc-sub').textContent = free ? fmtD(Math.max(0, free - used)) + ' free, ' + winTxt() + (used ? ' · ' + fmtD(used) + ' planned by Meridian' : '') : win ? 'Nothing free between ' + fmtT(win.s % MIN) + ' and ' + fmtT(win.e % MIN) : 'No free time left before you sleep';
       const chat = sh.querySelector('#pc-chat');
       chat.innerHTML = turns.map(x => `<div class="msg ${x.r}">${esc(x.t)}</div>`).join('') + (waiting ? '<div class="msg ai wait">Planning…</div>' : '');
       chat.scrollTop = chat.scrollHeight;
@@ -1745,33 +1806,40 @@ function openPlanDay(k) {
     };
     // Replaces Meridian's blocks with the new plan in one step (so the toast's Undo takes it all back).
     const apply = (placed, msg) => {
-      const ids = ['d-' + k];
-      change(ids, () => {
-        const d = ensureDay(k), keep = new Map();
-        for (const b of d.plan.filter(b => mine.includes(b.id))) {
-          const hit = placed.find(p => p.ref === refOf(b) && p.s === b.s && p.e === b.e);
-          if (hit) keep.set(hit, b.id); else logIt(k, 'deleted', b, { from: 'ai' });
+      change(both.map(kk => 'd-' + kk), () => {
+        const keep = new Map();
+        for (const kk of both) {
+          const d = S.days[kk]; if (!d) continue;
+          for (const b of d.plan.filter(b => mine.includes(b.id))) {
+            const sh0 = kk === k ? 0 : MIN, hit = placed.find(p => !keep.has(p) && p.ref === refOf(b) && p.s === b.s + sh0 && p.e === b.e + sh0);
+            if (hit) keep.set(hit, b.id); else logIt(kk, 'deleted', b, { from: 'ai' });
+          }
+          d.plan = d.plan.filter(b => !mine.includes(b.id) || [...keep.values()].includes(b.id));
         }
-        d.plan = d.plan.filter(b => !mine.includes(b.id) || [...keep.values()].includes(b.id));
         const next = [...keep.values()];
         for (const p of placed) {
           if (keep.has(p)) continue;
-          const c = byRef[p.ref]; if (!c || C.clash(occ(k, 'plan'), p.s, p.e)) continue;
-          const blk = { id: newId(), s: p.s, e: p.e, c: c.c || (cats()[0] || {}).id, t: c.name.slice(0, 60) };
+          const c = byRef[p.ref], at = C.splitKey(k, p.s, p.e); if (!c || C.clash(occ(at.key, 'plan'), at.s, at.e)) continue;
+          const blk = { id: newId(), s: at.s, e: at.e, c: c.c || (cats()[0] || {}).id, t: c.name.slice(0, 60) };
           if (c.task) blk.task = c.task; if (c.inbox) blk.inboxRef = c.inbox;
-          d.plan.push(blk); next.push(blk.id); logIt(k, 'created', blk, { from: 'ai' });
+          ensureDay(at.key).plan.push(blk); next.push(blk.id); logIt(at.key, 'created', blk, { from: 'ai' });
         }
         mine = next;
       }, msg);
     };
     async function ask(text) {
       if (busy) return; busy = true;
-      if (text) turns.push({ r: 'me', t: text.slice(0, 600) });
+      if (text) {
+        turns.push({ r: 'me', t: text.slice(0, 600) });
+        const w = C.parseWindow(text);
+        if (w) win = w.s < 360 ? { s: w.s + MIN, e: w.e + MIN } : w;
+        else if (/\b(rest of (the|my) day|whole day|all day|any ?time)\b/i.test(text)) win = null;
+      }
       draw(true);
       const g = gapsNow(), freeMin = g.reduce((a, x) => a + x.e - x.s, 0), tr = S.settings.trader || {}, n = now();
       const yb = S.days[addDays(k, -1)] && S.days[addDays(k, -1)].review && S.days[addDays(k, -1)].review.better;
       const a = !cands.length || !freeMin ? { ok: false, reason: 'empty' } : await aiJob({ purpose: 'plan-chat', plan: {
-        date: longDate(k), nowTime: k === n.key ? hmTxt(n.min) : '', better: yb || '', trader: !!tr.on, gaps: g.map(x => hmTxt(x.s) + '–' + hmTxt(x.e)), freeMin,
+        date: longDate(k), nowTime: k === n.key ? hmTxt(n.min) : '', window: win ? hmTxt(win.s) + '–' + hmTxt(win.e) : '', better: yb || '', trader: !!tr.on, gaps: g.map(x => hmTxt(x.s) + '–' + hmTxt(x.e)), freeMin,
         planned: vis(k, 'plan').filter(b => !b.closed && !mine.includes(b.id)).map(b => nameOf(b) + ' ' + fmtR(b.s, b.e)), goals: goalItems().map(x => x.name),
         candidates: cands.slice(0, 60).map(c => ({ ref: c.ref, name: c.name, project: c.project, goal: c.goal, minutes: c.minutes, focus: c.focus, due: c.due })),
         current: myBlocks().map(b => ({ ref: refOf(b), start: hmTxt(b.s), end: hmTxt(b.e) })).filter(x => x.ref), turns } });
@@ -1783,7 +1851,7 @@ function openPlanDay(k) {
         turns.push({ r: 'ai', t: reply });
         apply(fit.placed, fit.placed.length ? (mine.length ? 'Plan updated' : 'Planned ' + fit.placed.length + ' task' + (fit.placed.length === 1 ? '' : 's')) : (mine.length ? 'Plan cleared' : null));
       } else if (a.reason === 'empty') {
-        turns.push({ r: 'ai', t: !cands.length ? 'Your map has no open tasks yet. Add some in Life, or let Meridian get to know you.' : 'There’s no free time left between 10 am and 11 pm.' });
+        turns.push({ r: 'ai', t: !cands.length ? 'Your map has no open tasks yet. Add some in Life, or let Meridian get to know you.' : win ? 'Nothing is free between ' + fmtT(win.s % MIN) + ' and ' + fmtT(win.e % MIN) + ' on your dial. Move or shorten what’s there, or give me another window.' : 'There’s no free time left before you sleep. Tell me a window, like “11 pm to 1 am”, and I’ll plan inside it.' });
       } else if (!turns.some(x => x.r === 'ai')) {
         // No AI: place a simple plan anyway (due items, then the next task of each focus project). Undo takes it back.
         aiOff = a.reason === 'off' || a.reason === 'local' || a.reason === 'budget';
@@ -1819,13 +1887,20 @@ function openPlanWeek() {
   const turns = [{ r: 'ai', t: 'Before I plan ' + shortDate(keys[0]) + ' to ' + shortDate(keys[6]) + ': anything coming up? Appointments, travel, family plans, days off, or a day you want lighter. Give times where you know them.' }];
   let mine = [], busy = false, aiOff = false;
   const hmTxt = m => pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60);
-  const allMine = () => keys.flatMap(k => ((S.days[k] && S.days[k].plan) || []).filter(b => mine.includes(b.id)).map(b => ({ k, b })));
+  // A week plan can run past midnight: a block before 10 am on the next dial belongs to the evening before.
+  const keysX = keys.concat(addDays(keys[6], 1));
+  const allMine = () => keysX.flatMap(kk => ((S.days[kk] && S.days[kk].plan) || []).filter(b => mine.includes(b.id)).map(b => {
+    const prev = addDays(kk, -1), late = b.s < 600 && keys.includes(prev);
+    return { k: late ? prev : kk, kk, b: late ? { ...b, s: b.s + MIN, e: b.e + MIN } : b };
+  })).filter(x => keys.includes(x.k));
   const sync = () => { mine = allMine().map(x => x.b.id); };
   const refOf = b => b.task ? 't:' + b.task.p + ':' + b.task.id : b.inboxRef ? 'i:' + b.inboxRef : '';
+  // Free time from 10 am (or now) until you sleep, or 2 am, as if Meridian's own blocks weren't there.
   const gapsFor = k => {
-    const n = now(), from = k === n.key ? Math.max(600, Math.ceil((n.min + 5) / 15) * 15) : 600; if (from >= 1380) return [];
-    const d = S.days[k], days = d ? { ...S.days, [k]: { ...d, plan: d.plan.filter(b => !mine.includes(b.id)) } } : S.days;
-    return C.freeGaps(days, k, TZ, n, from, 1380, 15);
+    const n = now(), from = k === n.key ? Math.max(600, Math.ceil((n.min + 5) / 15) * 15) : 600, days = { ...S.days };
+    for (const kk of [k, addDays(k, 1)]) if (S.days[kk]) days[kk] = { ...S.days[kk], plan: S.days[kk].plan.filter(b => !mine.includes(b.id)) };
+    const w = C.dayWindow(days, k, TZ, n, from); if (w.from >= w.to) return [];
+    return C.freeGaps(days, k, TZ, n, w.from, w.to, 15);
   };
   openSheet(`<div><h3>Plan my week</h3><div class="sub" id="pw-sub"></div></div>
     <div class="chat" id="pw-chat" aria-live="polite"></div>
@@ -1849,22 +1924,23 @@ function openPlanWeek() {
     };
     // Replaces Meridian's blocks across the week in one step, so the toast's Undo takes it all back.
     const apply = (plan, msg) => {
-      change(keys.map(k => 'd-' + k), () => {
-        const next = [];
+      change(keysX.map(k => 'd-' + k), () => {
+        const next = [], cur = allMine(), drop = new Set();
         for (const k of keys) {
-          const d = ensureDay(k), want = plan.filter(p => p.day === k), keep = new Set();
-          for (const b of d.plan.filter(b => mine.includes(b.id))) {
+          const want = plan.filter(p => p.day === k);
+          for (const { b } of cur.filter(x => x.k === k)) {
             const hit = want.find(p => !p.done && p.s === b.s && p.e === b.e && (p.ref ? p.ref === refOf(b) : b.event && p.name === b.t));
-            if (hit) { hit.done = true; keep.add(b.id); next.push(b.id); } else logIt(k, 'deleted', b, { from: 'ai' });
+            if (hit) { hit.done = true; next.push(b.id); } else drop.add(b.id);
           }
-          d.plan = d.plan.filter(b => !mine.includes(b.id) || keep.has(b.id));
-          for (const p of want) {
-            if (p.done || C.clash(occ(k, 'plan'), p.s, p.e)) continue;
-            let blk;
-            if (p.ref) { const c = byRef[p.ref]; if (!c) continue; blk = { id: newId(), s: p.s, e: p.e, c: c.c || (cats()[0] || {}).id, t: c.name.slice(0, 60) }; if (c.task) blk.task = c.task; if (c.inbox) blk.inboxRef = c.inbox; }
-            else blk = { id: newId(), s: p.s, e: p.e, c: C.guessCat(p.name, cats()) || catIdFor('Home'), t: p.name, event: true };
-            d.plan.push(blk); next.push(blk.id); logIt(k, 'created', blk, { from: 'ai' });
-          }
+        }
+        for (const { kk, b } of cur) if (drop.has(b.id)) { const d = S.days[kk]; d.plan = d.plan.filter(x => x.id !== b.id); logIt(kk, 'deleted', b, { from: 'ai' }); }
+        for (const p of plan) {
+          const at = C.splitKey(p.day, p.s, p.e);
+          if (p.done || C.clash(occ(at.key, 'plan'), at.s, at.e)) continue;
+          let blk;
+          if (p.ref) { const c = byRef[p.ref]; if (!c) continue; blk = { id: newId(), s: at.s, e: at.e, c: c.c || (cats()[0] || {}).id, t: c.name.slice(0, 60) }; if (c.task) blk.task = c.task; if (c.inbox) blk.inboxRef = c.inbox; }
+          else blk = { id: newId(), s: at.s, e: at.e, c: C.guessCat(p.name, cats()) || catIdFor('Home'), t: p.name, event: true };
+          ensureDay(at.key).plan.push(blk); next.push(blk.id); logIt(at.key, 'created', blk, { from: 'ai' });
         }
         mine = next;
       }, msg);
