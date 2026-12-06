@@ -69,7 +69,7 @@ export function fmtD(m) { m = Math.round(m); if (m <= 0) return '0m'; const h = 
 // s is minutes from the day's local midnight; e may run past 1440 (crosses midnight), up to s + 1440.
 // ny:true means s/e are New York wall-clock minutes on the same calendar date; they follow US clock changes.
 // actual blocks with e === null are running (a timer, or sleep in progress).
-export function emptyDay(key) { return { date: key, plan: [], actual: [], skip: [] }; }
+export function emptyDay(key) { return { schemaVersion: 2, date: key, plan: [], actual: [], skip: [], log: [] }; }
 export function dayOf(days, key) { return days[key] || emptyDay(key); }
 
 export function resolvePlanBlock(key, b, tz) {
@@ -265,8 +265,85 @@ export const ROUTINE = [
 ];
 export function defaultSettings(tz) {
   return {
-    v: 2, tz, cats: DEFAULT_CATS.map(c => ({ ...c })),
+    schemaVersion: SCHEMA.settings, tz, cats: DEFAULT_CATS.map(c => ({ ...c })),
     templates: [{ id: 'tpl-trading', name: 'Trading day', blocks: ROUTINE.map(b => ({ ...b })) }],
-    shutdownAt: 1305, notify: { start: true, checkin: true, shutdown: true }
+    shutdownAt: 1305, notify: { start: true, checkin: true, shutdown: true },
+    trader: { ...DEFAULT_TRADER }, ai: { monthlyTokens: 500000 }
   };
 }
+
+/* ---------- schema versions and upgrades ---------- */
+// Every doc carries schemaVersion. Old docs are upgraded in memory when they load; the new shape is saved
+// the next time the doc changes. Unknown fields are always kept, so an older app never loses newer data.
+export const SCHEMA = { settings: 3, day: 2, inbox: 2, profile: 1, projects: 1 };
+export function docKind(id) {
+  if (id === 'settings' || id === 'inbox' || id === 'profile' || id === 'projects') return id;
+  if (/^d-\d{4}-\d{2}-\d{2}$/.test(id)) return 'day';
+  return null;
+}
+export const DEFAULT_TRADER = { on: true, openNy: 570, endNy: 750, prepMin: 30, reviewMin: 15 };
+export function migrateDoc(id, body) {
+  const kind = docKind(id);
+  if (!body || typeof body !== 'object' || !kind) return body;
+  const b = { ...body };
+  const v = b.schemaVersion || (kind === 'settings' ? (b.v || 1) : 1);
+  if (kind === 'settings') {
+    b.cats ||= DEFAULT_CATS.map(c => ({ ...c }));
+    b.templates ||= [];
+    b.notify = { start: true, checkin: true, shutdown: true, ...(b.notify || {}) };
+    if (b.shutdownAt == null) b.shutdownAt = 1305;
+    b.trader = { ...DEFAULT_TRADER, ...(b.trader || {}) };
+    b.ai = { monthlyTokens: 500000, ...(b.ai || {}) };
+    delete b.v;
+  } else if (kind === 'day') {
+    b.plan ||= []; b.actual ||= []; b.skip ||= []; b.log ||= [];
+    if (!b.date) b.date = id.slice(2);
+  } else if (kind === 'inbox') {
+    b.items ||= [];
+  } else if (kind === 'profile') {
+    b.about ||= ''; b.roles ||= []; b.values ||= [];
+  } else if (kind === 'projects') {
+    b.items ||= [];
+  }
+  if (v < SCHEMA[kind] || !b.schemaVersion) b.schemaVersion = SCHEMA[kind];
+  return b;
+}
+export function emptyDoc(id) { return migrateDoc(id, docKind(id) === 'day' ? emptyDay(id.slice(2)) : {}); }
+
+/* ---------- events log ---------- */
+// One short line per thing you did: created, moved, rescheduled, skipped, confirmed, partly, rated, deleted.
+// A record for reviews and the coach. Never shown as a score.
+export const LOG_KINDS = ['created', 'moved', 'rescheduled', 'skipped', 'confirmed', 'partly', 'rated', 'deleted'];
+export const LOG_CAP = 300;
+export function logEntry(kind, atMs, fields = {}) {
+  if (!LOG_KINDS.includes(kind)) throw new Error('unknown log kind ' + kind);
+  const e = { k: kind, at: new Date(atMs).toISOString() };
+  for (const f of ['id', 'c', 't', 's', 'e', 'from', 'to', 'feel']) if (fields[f] !== undefined && fields[f] !== null) e[f] = fields[f];
+  return e;
+}
+export function appendLog(day, entry) {
+  day.log ||= [];
+  day.log.push(entry);
+  if (day.log.length > LOG_CAP) day.log.splice(0, day.log.length - LOG_CAP);
+  return day;
+}
+// Counts per kind over a set of days (for reviews and measuring usage).
+export function logCounts(days, keys) {
+  const out = {};
+  for (const k of keys) for (const e of ((days[k] && days[k].log) || [])) out[e.k] = (out[e.k] || 0) + 1;
+  return out;
+}
+
+/* ---------- trading session ---------- */
+// Local (Tbilisi) minutes for the NY open and session end on day `key`, or null when the market is shut.
+export function sessionLocal(key, trader, tz) {
+  const t = { ...DEFAULT_TRADER, ...(trader || {}) };
+  const mk = marketDay(key);
+  if (mk.status === 'closed' || mk.status === 'weekend') return { closed: true, market: mk };
+  const endNy = mk.closeNy ? Math.min(t.endNy, mk.closeNy) : t.endNy;
+  return { closed: false, market: mk, open: nyToLocal(key, t.openNy, tz), end: nyToLocal(key, endNy, tz), prep: nyToLocal(key, t.openNy - t.prepMin, tz) };
+}
+
+/* ---------- AI budget ---------- */
+export const monthKey = ms => new Date(ms).toISOString().slice(0, 7);
+export function budgetLeft(used, limit) { return Math.max(0, (limit || 0) - (used || 0)); }

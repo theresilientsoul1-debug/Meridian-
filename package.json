@@ -11,9 +11,13 @@
   },
   "homepage": "https://github.com/theresilientsoul1-debug/meridian-#readme",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "@supabase/supabase-js": "^2.118.0",
     "web-push": "^3.6.7"
   },
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "test": "node tests/core.test.mjs"
+  }
 }

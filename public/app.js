@@ -12,7 +12,7 @@ const WD = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const WDL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MON = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
-const S = { settings: null, days: {}, inbox: { items: [] }, view: 'day', sel: null, reviewRange: 'week', monthAnchor: null, drag: null, drop: null, selected: null, hover: null, lastInk: null, email: null };
+const S = { settings: null, days: {}, inbox: { items: [] }, profile: null, projects: null, view: 'day', sel: null, reviewRange: 'week', monthAnchor: null, drag: null, drop: null, selected: null, hover: null, lastInk: null, email: null };
 let sb = null, uid = null, mode = 'local', session = null;
 const $ = id => document.getElementById(id);
 
@@ -33,7 +33,9 @@ const clone = o => o == null ? o : JSON.parse(JSON.stringify(o));
 const cats = () => (S.settings && S.settings.cats) || C.DEFAULT_CATS;
 function cat(id) { return cats().find(c => c.id === id) || (S.settings?.retired || []).find(c => c.id === id) || { id, name: 'Other', color: '#8a847b' }; }
 const nameOf = b => b.t || cat(b.c).name;
-function ensureDay(k) { if (!S.days[k]) S.days[k] = C.emptyDay(k); const d = S.days[k]; d.plan ||= []; d.actual ||= []; d.skip ||= []; return d; }
+function ensureDay(k) { if (!S.days[k]) S.days[k] = C.emptyDay(k); const d = S.days[k]; d.plan ||= []; d.actual ||= []; d.skip ||= []; d.log ||= []; if (!d.schemaVersion) Object.assign(d, C.migrateDoc('d-' + k, d)); return d; }
+// One line in the day's events log. Call it inside change() so Undo takes the line away too.
+function logIt(k, kind, b, extra = {}) { C.appendLog(ensureDay(k), C.logEntry(kind, Date.now(), { id: b && b.id, c: b && b.c, t: b && b.t, s: b && b.s, e: b && b.e, ...extra })); }
 const vis = (k, ring) => C.visible(S.days, k, ring, TZ, now());
 const eff = k => C.effActual(S.days, k, TZ, now());
 const occ = (k, ring, ex) => C.occupied(S.days, k, ring, TZ, now(), ex);
@@ -46,12 +48,21 @@ function minutesSince(k) { const n = now(); return n.key === k ? n.min : n.key =
 
 /* ---------- storage, sync, undo ---------- */
 const cacheKey = () => 'meridian-v2:' + (uid || 'local');
-function cacheWrite() { try { localStorage.setItem(cacheKey(), JSON.stringify({ settings: S.settings, days: S.days, inbox: S.inbox, dirty: [...dirty] })); } catch (_) {} }
+function cacheWrite() { try { localStorage.setItem(cacheKey(), JSON.stringify({ settings: S.settings, days: S.days, inbox: S.inbox, profile: S.profile, projects: S.projects, dirty: [...dirty] })); } catch (_) {} }
 function cacheRead() { try { return JSON.parse(localStorage.getItem(cacheKey()) || 'null'); } catch (_) { return null; } }
-function docBody(id) { return id === 'settings' ? S.settings : id === 'inbox' ? S.inbox : S.days[id.slice(2)]; }
+// Load a saved snapshot (from this device's cache) through the same upgrade path as cloud docs.
+function loadCache(c) {
+  setDoc('settings', c.settings || null); setDoc('inbox', c.inbox || null);
+  setDoc('profile', c.profile || null); setDoc('projects', c.projects || null);
+  S.days = {}; for (const k in (c.days || {})) setDoc('d-' + k, c.days[k]);
+}
+function docBody(id) { return id === 'settings' ? S.settings : id === 'inbox' ? S.inbox : id === 'profile' ? S.profile : id === 'projects' ? S.projects : S.days[id.slice(2)]; }
 function setDoc(id, body) {
+  body = body ? C.migrateDoc(id, body) : body;
   if (id === 'settings') S.settings = body;
-  else if (id === 'inbox') S.inbox = body && body.items ? body : { items: [] };
+  else if (id === 'inbox') S.inbox = body && body.items ? body : C.emptyDoc('inbox');
+  else if (id === 'profile') S.profile = body || null;
+  else if (id === 'projects') S.projects = body || null;
   else if (id.startsWith('d-')) { const k = id.slice(2); if (body) S.days[k] = body; else delete S.days[k]; }
 }
 const dirty = new Set(); let flushT = null, flushing = false, syncState = '';
@@ -96,7 +107,7 @@ async function boot() {
     if (session) await startCloud(session.user); else showAuth();
   } else {
     mode = 'local';
-    const c = cacheRead(); if (c) { S.settings = c.settings; S.days = c.days || {}; S.inbox = c.inbox || { items: [] }; }
+    const c = cacheRead(); if (c) loadCache(c);
     seedIfNew(); render();
     showBanner('<b>Not connected to your account yet.</b> Your plan is saved on this device only until the Supabase keys are set in Netlify.');
     afterStart();
@@ -106,7 +117,7 @@ async function startCloud(user) {
   uid = user.id; mode = 'cloud'; S.email = user.email;
   $('auth').hidden = true;
   const c = cacheRead();
-  if (c) { S.settings = c.settings; S.days = c.days || {}; S.inbox = c.inbox || { items: [] }; (c.dirty || []).forEach(id => dirty.add(id)); }
+  if (c) { loadCache(c); (c.dirty || []).forEach(id => dirty.add(id)); }
   render();
   const ok = await pull();
   if (ok) seedIfNew();
@@ -137,7 +148,9 @@ function subscribeLive() {
 let softT = null;
 function softRender() { clearTimeout(softT); softT = setTimeout(() => { if (!sheetOpen() && !S.drag) render(); }, 150); }
 function seedIfNew() {
-  if (!S.inbox || !S.inbox.items) S.inbox = { items: [] };
+  if (!S.inbox || !S.inbox.items) S.inbox = C.emptyDoc('inbox');
+  if (!S.profile) { S.profile = C.emptyDoc('profile'); save('profile'); }
+  if (!S.projects) { S.projects = C.emptyDoc('projects'); save('projects'); }
   if (S.settings) return;
   S.settings = C.defaultSettings(TZ); save('settings');
   const t = todayKey();
@@ -187,7 +200,7 @@ function applyTemplate(k, tpl, quiet) {
   for (const b of tpl.blocks) {
     const r = C.resolvePlanBlock(k, b, TZ);
     if (C.clash(occ(k, 'plan'), r.s, r.e)) { skipped++; continue; }
-    d.plan.push({ ...clone(b), id: newId() }); added++;
+    const nb = { ...clone(b), id: newId() }; d.plan.push(nb); logIt(k, 'created', nb, { from: 'template' }); added++;
   }
   saveDay(k);
   if (!quiet) toast(added ? tpl.name + ' added' + (skipped ? ' · ' + skipped + ' skipped (time taken)' : '') : 'Those times are already taken', added > 0);
@@ -488,7 +501,8 @@ function render() {
   if (S.view === 'month') { renderMonth(); renderReview('review-card-m', 'review-h-m'); return; }
   const mk = C.marketDay(S.sel);
   $('day-title').textContent = longDate(S.sel);
-  $('day-rel').textContent = relLabel(S.sel) + (mk.status === 'closed' || mk.status === 'early' ? (relLabel(S.sel) ? ' · ' : '') + mk.label : '');
+  const tr = S.settings && S.settings.trader, ses = tr && tr.on ? C.sessionLocal(S.sel, tr, TZ) : null;
+  $('day-rel').textContent = [relLabel(S.sel), mk.status === 'closed' || mk.status === 'early' ? mk.label : '', ses && !ses.closed ? 'NY open ' + fmtT(ses.open) : ''].filter(Boolean).join(' · ');
   $('go-today').hidden = S.sel === t;
   renderWeek(); renderDial(); renderNow(); renderAgenda(); renderInbox(); renderReview('review-card', 'review-h');
 }
@@ -584,6 +598,7 @@ function commitTimes(ring, vb, a, b, checkpointIt, msg) {
     const ns = vb.spill ? null : a + shift, ne = vb.cutEnd ? null : b + shift;
     if (raw.ny) { if (ns != null) raw.s = C.localToNy(src, ns, TZ); if (ne != null) raw.e = C.localToNy(src, ne, TZ); }
     else { if (ns != null) raw.s = ns; if (ne != null && raw.e != null) raw.e = ne; }
+    if (checkpointIt) logIt(src, 'moved', raw, { s: a + shift, e: b + shift });
   };
   if (checkpointIt) change(['d-' + src], apply, msg); else { apply(); saveDay(src); render(); }
 }
@@ -793,7 +808,7 @@ function endIdrag(ev, cancel) {
   if (cancel || !drop) { renderDial(); return; }
   if (!drop.ok) { renderDial(); toast('That time is taken. Drop it on a free part of the outer ring.'); return; }
   const k = S.sel, blk = { id: newId(), s: drop.a, e: drop.b, c: d.it.c || S.settings.lastCat || 'study', t: d.it.t, k: d.it.k || undefined };
-  change(['d-' + k, 'inbox'], () => { ensureDay(k).plan.push(blk); S.inbox.items = S.inbox.items.filter(i => i.id !== d.it.id); }, d.it.t + ' · ' + fmtR(drop.a, drop.b));
+  change(['d-' + k, 'inbox'], () => { ensureDay(k).plan.push(blk); logIt(k, 'created', blk, { from: 'inbox' }); S.inbox.items = S.inbox.items.filter(i => i.id !== d.it.id); }, d.it.t + ' · ' + fmtR(drop.a, drop.b));
   ink(blk.id);
 }
 document.addEventListener('pointerup', ev => endIdrag(ev));
@@ -844,7 +859,7 @@ function openNewBlock(ring, a, b) {
     if (C.clash(occ(k, ring), a, b)) { toast('That time is taken'); return; }
     const blk = { id: newId(), s: a, e: b, c, t: t || cat(c).name };
     sheetRoot.innerHTML = '';
-    change(['d-' + k, 'settings'], () => { ensureDay(k)[ring].push(blk); S.settings.lastCat = c; }, 'Added ' + blk.t);
+    change(['d-' + k, 'settings'], () => { ensureDay(k)[ring].push(blk); logIt(k, 'created', blk, ring === 'actual' ? { to: 'actual' } : {}); S.settings.lastCat = c; }, 'Added ' + blk.t);
     ink(blk.id);
   }
 }
@@ -897,12 +912,13 @@ function openEditor(ring, vb) {
       if (x === 'stop') { sheetRoot.innerHTML = ''; stopTimer(); }
       if (x === 'del') {
         sheetRoot.innerHTML = ''; S.selected = null;
-        if (ring === 'plan') change(['d-' + src], () => { d.plan = d.plan.filter(b => b.id !== raw.id); }, 'Deleted ' + nameOf(raw));
+        if (ring === 'plan') change(['d-' + src], () => { d.plan = d.plan.filter(b => b.id !== raw.id); logIt(src, 'deleted', raw); }, 'Deleted ' + nameOf(raw));
         else {
           const pk = raw.from ? findPlanDay(raw.from, src) : null;
           change(['d-' + src].concat(pk && pk !== src ? ['d-' + pk] : []), () => {
             d.actual = d.actual.filter(b => b.id !== raw.id);
-            if (pk) { const pd = ensureDay(pk); if (!pd.skip.includes(raw.from)) pd.skip.push(raw.from); }
+            if (pk) { const pd = ensureDay(pk); if (!pd.skip.includes(raw.from)) pd.skip.push(raw.from); logIt(pk, 'skipped', { ...raw, id: raw.from }); }
+            else logIt(src, 'deleted', raw, { to: 'actual' });
           }, raw.from ? 'Marked as not happened' : 'Deleted');
         }
       }
@@ -913,8 +929,11 @@ function openEditor(ring, vb) {
         if (hit) return err('That overlaps ' + (hit.t || 'another block') + '. Pick a free time.');
         const ny = ring === 'plan' && sh.querySelector('#ed-ny').checked;
         sheetRoot.innerHTML = ''; S.selected = null;
+        const oldS = s0, oldE = e0, oldFeel = raw.feel || null;
         change(['d-' + src], () => {
           raw.t = sh.querySelector('#ed-title').value.trim() || cat(selCat).name; raw.c = selCat; raw.k = ck;
+          if (ns !== oldS || (!running && ne !== oldE)) logIt(src, 'moved', raw, { s: ns, e: ne });
+          if (feel && feel !== oldFeel) logIt(src, 'rated', raw, { feel });
           if (ny) { raw.ny = true; raw.s = C.localToNy(src, ns, TZ); raw.e = C.localToNy(src, ne, TZ); }
           else { delete raw.ny; raw.s = ns; if (!running) raw.e = ne; }
           if (ring === 'plan') { raw.f = sh.querySelector('#ed-first').value.trim(); raw.top = sh.querySelector('#ed-top').checked || undefined; }
@@ -932,11 +951,11 @@ function openEditor(ring, vb) {
 function answerCheckin(k, id, ans) {
   const d = ensureDay(k), raw = d.plan.find(b => b.id === id); if (!raw) return;
   const b = C.resolvePlanBlock(k, raw, TZ), name = nameOf(b);
-  if (ans === 'no') { change(['d-' + k], () => { if (!d.skip.includes(id)) d.skip.push(id); }, name + ": didn't happen"); return; }
+  if (ans === 'no') { change(['d-' + k], () => { if (!d.skip.includes(id)) d.skip.push(id); logIt(k, 'skipped', b); }, name + ": didn't happen"); return; }
   const segs = C.subtract([{ s: b.s, e: b.e }], occ(k, 'actual'));
   const made = segs.map(sg => ({ id: newId(), s: sg.s, e: sg.e, c: b.c, t: b.t, from: id }));
   if (!made.length) made.push({ id: newId(), s: b.s, e: b.s, c: b.c, t: b.t, from: id });
-  change(['d-' + k], () => { d.actual.push(...made); }, ans === 'yes' ? name + ' confirmed' : null);
+  change(['d-' + k], () => { d.actual.push(...made); logIt(k, ans === 'yes' ? 'confirmed' : 'partly', b); }, ans === 'yes' ? name + ' confirmed' : null);
   if (ans === 'partly') { const m = made[0]; S.sel = k; openEditor('actual', { ...m, srcKey: k, fullS: m.s, fullE: m.e }); }
 }
 function openCheckins() {
@@ -964,7 +983,7 @@ function startTimer(c) {
     if (run) run.b.e = Math.max(run.b.s + 1, Math.ceil(minutesSince(run.k)));
     const d = ensureDay(k);
     d.actual = d.actual.filter(b => b.s < nm).map(b => (b.e != null && b.e > nm ? { ...b, e: nm } : b));
-    d.actual.push({ id: newId(), s: nm, e: null, c, t: cat(c).name });
+    const nb = { id: newId(), s: nm, e: null, c, t: cat(c).name }; d.actual.push(nb); logIt(k, 'created', nb, { to: 'actual', from: 'timer' });
     S.settings.lastCat = c === 'sleep' ? S.settings.lastCat : c;
   }, c === 'sleep' ? 'Good night. Tap "I’m awake" when you get up.' : 'Logging ' + cat(c).name);
 }
@@ -1085,7 +1104,7 @@ function autoSchedule(itemId, k) {
   const dur = it.dur || 60, s = firstFree(k, dur);
   if (s == null) { toast('No free ' + fmtD(dur) + ' between 8 am and 10 pm'); return; }
   const blk = { id: newId(), s, e: s + dur, c: it.c || S.settings.lastCat || 'study', t: it.t };
-  change(['d-' + k, 'inbox'], () => { ensureDay(k).plan.push(blk); S.inbox.items = S.inbox.items.filter(i => i.id !== itemId); }, it.t + ' · ' + (relLabel(k) || shortDate(k)) + ' ' + fmtR(s, s + dur));
+  change(['d-' + k, 'inbox'], () => { ensureDay(k).plan.push(blk); logIt(k, 'created', blk, { from: 'inbox' }); S.inbox.items = S.inbox.items.filter(i => i.id !== itemId); }, it.t + ' · ' + (relLabel(k) || shortDate(k)) + ' ' + fmtR(s, s + dur));
 }
 function openItem(id) {
   const it = S.inbox.items.find(i => i.id === id); if (!it) return;
@@ -1119,7 +1138,7 @@ function openItem(id) {
         const k = sh.querySelector('#it-day').value, s = +at, dur = +sh.querySelector('#it-dur').value;
         upd(); const blk = { id: newId(), s, e: s + dur, c: it.c || S.settings.lastCat || 'study', t: it.t };
         sheetRoot.innerHTML = ''; S.sel = k;
-        change(['d-' + k, 'inbox'], () => { ensureDay(k).plan.push(blk); S.inbox.items = S.inbox.items.filter(i => i.id !== id); }, it.t + ' · ' + (relLabel(k) || shortDate(k)) + ' ' + fmtR(s, s + dur));
+        change(['d-' + k, 'inbox'], () => { ensureDay(k).plan.push(blk); logIt(k, 'created', blk, { from: 'inbox' }); S.inbox.items = S.inbox.items.filter(i => i.id !== id); }, it.t + ' · ' + (relLabel(k) || shortDate(k)) + ' ' + fmtR(s, s + dur));
         ink(blk.id);
       }
     });
@@ -1153,8 +1172,21 @@ async function testPush() {
   const r = await fetch('/api/push-test', { method: 'POST', headers: { authorization: 'Bearer ' + tok } }); const j = await r.json().catch(() => ({}));
   toast(r.ok ? 'Test sent to ' + j.sent + ' device' + (j.sent === 1 ? '' : 's') : (j.error || 'Test failed'));
 }
+/* ---------- AI (server-side only; the app works without it) ---------- */
+async function aiCall(method, body) {
+  if (mode !== 'cloud' || !sb) return { ok: false, reason: 'local' };
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session && data.session.access_token;
+    const r = await fetch('/api/ai', { method, headers: { authorization: 'Bearer ' + tok, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    return await r.json().catch(() => ({ ok: false, reason: 'error' }));
+  } catch (_) { return { ok: false, reason: 'offline' }; }
+}
+const AI_WHY = { off: 'AI isn’t switched on yet. The Anthropic key needs adding in Netlify.', budget: 'This month’s AI budget is used up. Meridian keeps working as normal.', busy: 'AI is busy right now. Try again in a minute.', offline: 'You’re offline. AI needs a connection.', local: 'AI needs you signed in.', declined: 'AI couldn’t answer that one.', error: 'AI didn’t answer. Meridian keeps working as normal.' };
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
 function openSettings() {
-  const cs = cats().map(c => ({ ...c })), st = S.settings, nt = { start: true, checkin: true, shutdown: true, ...(st.notify || {}) };
+  const cs = cats().map(c => ({ ...c })), st = S.settings, nt = { start: true, checkin: true, shutdown: true, ...(st.notify || {}) }, tr = { ...C.DEFAULT_TRADER, ...(st.trader || {}) };
+  const nyOpts = (sel, from, to) => { let o = ''; for (let m = from; m <= to; m += 15) o += `<option value="${m}"${m === sel ? ' selected' : ''}>${fmtT(m)} ET</option>`; return o; };
+  const lenOpts = (sel, list) => list.map(m => `<option value="${m}"${m === sel ? ' selected' : ''}>${m ? fmtD(m) : 'None'}</option>`).join('');
   const drawCats = () => { sheetRoot.querySelector('#cat-list').innerHTML = cs.map((c, i) => `<div class="cat-row"><button type="button" class="swatch" data-sw="${i}" style="background:${c.color}" aria-label="Change colour of ${esc(c.name)}"></button><input type="text" data-cn="${i}" value="${esc(c.name)}" aria-label="Category name"><button type="button" class="icon-btn" data-cdel="${i}" aria-label="Remove ${esc(c.name)}"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>`).join(''); };
   const drawTpls = () => { const tp = st.templates || []; sheetRoot.querySelector('#tpl-list').innerHTML = tp.length ? tp.map(p => `<div class="tpl-row"><span>${esc(p.name)} <span class="note">· ${p.blocks.length} blocks</span></span><button type="button" class="btn-text danger" data-tdel="${p.id}">Remove</button></div>`).join('') : '<p class="note">No templates. Open a day you like and choose "Save day as template".</p>'; };
   openSheet(`<div><h3>Settings</h3><div class="sub">${mode === 'cloud' ? 'Signed in as ' + esc(S.email || '') + ' · synced across your devices' : 'Saved on this device only'}</div></div>
@@ -1163,14 +1195,35 @@ function openSettings() {
       <label class="switch"><span>Check-in when a block ends</span><input type="checkbox" id="n-checkin"${nt.checkin ? ' checked' : ''}></label>
       <label class="switch"><span>Evening shutdown</span><input type="checkbox" id="n-shutdown"${nt.shutdown ? ' checked' : ''}></label>
       <div class="field"><label for="n-at">Shutdown time</label><select id="n-at">${timeOpts(st.shutdownAt ?? 1305, 960, 1425)}</select></div></div>
+    <div class="field"><h4>Trading</h4>
+      <label class="switch"><span>Trader mode<br><span class="note">Shows the New York open on each market day</span></span><input type="checkbox" id="tr-on"${tr.on ? ' checked' : ''}></label>
+      <div class="two"><div class="field"><label for="tr-open">Session starts (New York time)</label><select id="tr-open">${nyOpts(tr.openNy, 240, 960)}</select></div>
+        <div class="field"><label for="tr-end">Session ends (New York time)</label><select id="tr-end">${nyOpts(tr.endNy, 600, 1200)}</select></div></div>
+      <div class="two"><div class="field"><label for="tr-prep">Prep before the open</label><select id="tr-prep">${lenOpts(tr.prepMin, [0, 15, 30, 45, 60, 90])}</select></div>
+        <div class="field"><label for="tr-rev">Review after the session</label><select id="tr-rev">${lenOpts(tr.reviewMin, [0, 5, 10, 15, 30])}</select></div></div>
+      <p class="note num" id="tr-today"></p></div>
+    <div class="field"><h4>AI</h4><p class="note" id="ai-status">Checking…</p>
+      <div class="field"><label for="ai-budget">Monthly budget</label><select id="ai-budget">${[[200000, 'Small (200k tokens, about $2)'], [500000, 'Normal (500k tokens, about $5)'], [1000000, 'Generous (1M tokens, about $10)']].map(([v, l]) => `<option value="${v}"${v === ((st.ai && st.ai.monthlyTokens) || 500000) ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="row-actions"><button type="button" class="btn-ghost" data-x="ai-test">Test AI</button></div></div>
     <div class="field"><h4>Categories</h4><div class="ck" id="cat-list"></div><button type="button" class="btn-text" data-x="cat-add" style="justify-self:start">+ Add a category</button></div>
     <div class="field"><h4>Templates</h4><div id="tpl-list"></div></div>
-    <div class="field"><h4>Your data</h4><p class="note">Copy a full backup, or paste data exported from the first version of Meridian.</p>
+    <div class="field"><h4>Your data</h4><p class="note">Copy a full backup. To restore, paste a backup below. Nothing you already have is deleted.</p>
       <div class="row-actions"><button type="button" class="btn-ghost" data-x="export">Copy backup</button></div>
       <textarea id="imp" placeholder="Paste exported data here"></textarea><div class="row-actions"><button type="button" class="btn-ghost" data-x="import">Import</button></div></div>
     ${isIOS() && !standalone() ? '<p class="note">Tip: on iPhone, tap Share, then "Add to Home Screen" to open Meridian like an app.</p>' : ''}
     <div class="sheet-foot">${mode === 'cloud' ? '<button type="button" class="btn-text" data-x="signout">Sign out</button>' : ''}<span class="grow"></span><button type="button" class="btn-text" data-x="cancel">Cancel</button><button type="button" class="btn-primary" data-x="save">Save</button></div>`, sh => {
     drawCats(); drawTpls();
+    const trToday = () => {
+      const t = { on: true, openNy: +sh.querySelector('#tr-open').value, endNy: +sh.querySelector('#tr-end').value, prepMin: +sh.querySelector('#tr-prep').value };
+      let k = todayKey(), ses = C.sessionLocal(k, t, TZ);
+      for (let i = 0; i < 7 && ses.closed; i++) { k = addDays(k, 1); ses = C.sessionLocal(k, t, TZ); }
+      sh.querySelector('#tr-today').textContent = ses.closed ? '' : (relLabel(k) || longDate(k)) + ' your time: ' + (t.prepMin ? 'prep ' + fmtT(ses.prep) + ', ' : '') + 'open ' + fmtT(ses.open) + ', ends ' + fmtT(ses.end) + (ses.market.status === 'early' ? ' (early close)' : '') + '.';
+    };
+    aiCall('GET').then(a => {
+      const el = sh.querySelector('#ai-status'); if (!el) return;
+      el.textContent = a.enabled === undefined ? AI_WHY[a.reason] || AI_WHY.error : !a.enabled ? AI_WHY.off : !a.ready ? 'AI key is set, but the Supabase step for AI isn’t done yet.' : 'On. ' + fmtTok(a.used) + ' of ' + fmtTok(a.limit) + ' tokens used this month.';
+    });
+    trToday(); ['#tr-open', '#tr-end', '#tr-prep'].forEach(q => sh.querySelector(q).addEventListener('change', trToday));
     pushStatus().then(ps => {
       const s = sh.querySelector('#push-status'), a = sh.querySelector('#push-actions'); if (!s) return;
       if (!ps.ok) { s.textContent = ps.text; return; }
@@ -1185,7 +1238,8 @@ function openSettings() {
       if (x === 'cat-add') { sh.querySelectorAll('[data-cn]').forEach(inp => { cs[+inp.dataset.cn].name = inp.value.trim() || 'Untitled'; }); const used = cs.map(c => c.color); cs.push({ id: 'c-' + newId(), name: 'New category', color: PALETTE.find(p => !used.includes(p)) || PALETTE[0] }); drawCats(); sh.querySelector(`[data-cn="${cs.length - 1}"]`).select(); }
       if (x === 'push-on') { if (await enablePush()) { sh.querySelector('#push-status').textContent = 'On for this device.'; sh.querySelector('#push-actions').innerHTML = '<button type="button" class="btn-ghost" data-x="push-test">Send a test</button>'; } }
       if (x === 'push-test') testPush();
-      if (x === 'export') { const txt = JSON.stringify({ meridian: 2, settings: S.settings, days: S.days, inbox: S.inbox }); try { await navigator.clipboard.writeText(txt); toast('Backup copied'); } catch (_) { sh.querySelector('#imp').value = txt; sh.querySelector('#imp').select(); toast('Select all and copy the text below'); } }
+      if (x === 'ai-test') { const b = e.target.closest('[data-x]'); b.disabled = true; const a = await aiCall('POST', { purpose: 'ping' }); b.disabled = false; toast(a.ok ? a.text : (AI_WHY[a.reason] || AI_WHY.error)); }
+      if (x === 'export') { const txt = JSON.stringify({ meridian: 3, settings: S.settings, days: S.days, inbox: S.inbox, profile: S.profile, projects: S.projects }); try { await navigator.clipboard.writeText(txt); toast('Backup copied'); } catch (_) { sh.querySelector('#imp').value = txt; sh.querySelector('#imp').select(); toast('Select all and copy the text below'); } }
       if (x === 'import') importData(sh.querySelector('#imp').value);
       if (x === 'signout') { await sb.auth.signOut(); }
       if (x === 'cancel') closeSheet();
@@ -1197,33 +1251,53 @@ function openSettings() {
           st.cats = cs; st.retired = (st.retired || []).filter(r => !cs.find(c => c.id === r.id)).concat(removed);
           st.notify = { start: sh.querySelector('#n-start').checked, checkin: sh.querySelector('#n-checkin').checked, shutdown: sh.querySelector('#n-shutdown').checked };
           st.shutdownAt = +sh.querySelector('#n-at').value;
+          const ny0 = +sh.querySelector('#tr-open').value, ny1 = +sh.querySelector('#tr-end').value;
+          st.ai = { ...(st.ai || {}), monthlyTokens: +sh.querySelector('#ai-budget').value };
+          st.trader = { ...tr, on: sh.querySelector('#tr-on').checked, openNy: ny0, endNy: Math.max(ny0 + 15, ny1), prepMin: +sh.querySelector('#tr-prep').value, reviewMin: +sh.querySelector('#tr-rev').value };
         }, 'Settings saved');
       }
     });
   });
 }
+// Restores a backup (or old-version export) without deleting anything you already have:
+// blocks, skips, logs, inbox, categories, templates, notification, shutdown and trading settings, profile and projects.
 function importData(text) {
   let data; try { data = JSON.parse(text); } catch (_) { toast('That isn’t Meridian data. Copy it again and paste the whole text.'); return; }
-  if (!data || !data.days) { toast('No days found in that data'); return; }
-  const ids = []; let added = 0;
-  checkpoint(Object.keys(data.days).map(k => 'd-' + k).concat(['settings', 'inbox']));
-  for (const k of Object.keys(data.days)) {
-    const src = data.days[k], d = ensureDay(k);
+  if (!data || typeof data !== 'object' || (!data.days && !data.settings)) { toast('No Meridian data found in that text'); return; }
+  const days = data.days && typeof data.days === 'object' ? data.days : {};
+  const keys = Object.keys(days).filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k));
+  const ids = keys.map(k => 'd-' + k).concat(['settings', 'inbox', 'profile', 'projects']);
+  checkpoint(ids);
+  let added = 0;
+  for (const k of keys) {
+    const src = C.migrateDoc('d-' + k, days[k]) || {}, d = ensureDay(k);
     for (const ring of ['plan', 'actual']) for (const b0 of (src[ring] || [])) {
-      if (d[ring].some(x => x.id === b0.id)) continue;
+      if (!b0 || d[ring].some(x => x.id === b0.id)) continue;
       const b = clone(b0);
-      if (ring === 'plan' && !b.ny && b.c === 'trading' && /trading/i.test(b.t || '')) { b.ny = true; b.s = C.localToNy(k, b.s, TZ); b.e = C.localToNy(k, b.e, TZ); }
+      if (ring === 'plan' && !b.ny && b.c === 'trading' && /trading/i.test(b.t || '') && !data.schemaVersion && (data.meridian || 1) < 2) { b.ny = true; b.s = C.localToNy(k, b.s, TZ); b.e = C.localToNy(k, b.e, TZ); }
       const r = ring === 'plan' ? C.resolvePlanBlock(k, b, TZ) : b;
       if (C.clash(occ(k, ring), r.s, r.e ?? r.s + 1)) continue;
       d[ring].push(b); added++;
     }
     for (const sId of (src.skip || [])) if (!d.skip.includes(sId)) d.skip.push(sId);
-    ids.push('d-' + k);
+    const seen = new Set(d.log.map(e => e.at + e.k + (e.id || '')));
+    for (const e of (src.log || [])) if (!seen.has(e.at + e.k + (e.id || ''))) d.log.push(e);
+    d.log.sort((a, b) => a.at < b.at ? -1 : 1);
+    for (const f of ['review', 'notes']) if (src[f] != null && d[f] == null) d[f] = clone(src[f]);
   }
-  if (data.settings && data.settings.cats) for (const c of data.settings.cats) if (!S.settings.cats.find(x => x.id === c.id)) S.settings.cats.push(c);
+  const ss = data.settings ? C.migrateDoc('settings', data.settings) : null, st = S.settings;
+  if (ss) {
+    for (const c of (ss.cats || [])) if (!st.cats.find(x => x.id === c.id)) st.cats.push(c);
+    st.templates ||= [];
+    for (const p of (ss.templates || [])) if (!st.templates.find(x => x.id === p.id)) st.templates.push(clone(p));
+    for (const f of ['notify', 'shutdownAt', 'trader', 'ai']) if (data.settings[f] != null) st[f] = clone(ss[f]);
+    for (const r of (ss.retired || [])) { st.retired ||= []; if (!st.retired.find(x => x.id === r.id) && !st.cats.find(x => x.id === r.id)) st.retired.push(r); }
+  }
   if (data.inbox && data.inbox.items) for (const it of data.inbox.items) if (!S.inbox.items.find(x => x.id === it.id)) S.inbox.items.push(it);
-  ids.concat(['settings', 'inbox']).forEach(save);
-  closeSheet(); toast('Imported ' + added + ' block' + (added === 1 ? '' : 's'), true);
+  if (data.profile) { const p = C.migrateDoc('profile', data.profile); S.profile = { ...p, ...Object.fromEntries(Object.entries(S.profile || {}).filter(([, v]) => v && (!Array.isArray(v) || v.length))) }; }
+  if (data.projects && data.projects.items) { S.projects ||= C.emptyDoc('projects'); for (const it of data.projects.items) if (!S.projects.items.find(x => x.id === it.id)) S.projects.items.push(it); }
+  ids.forEach(save);
+  closeSheet(); toast('Restored ' + added + ' block' + (added === 1 ? '' : 's') + (ss ? ' and your settings' : ''), true);
 }
 function openSaveTemplate() {
   const plan = (S.days[S.sel] || { plan: [] }).plan;

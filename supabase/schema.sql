@@ -58,3 +58,15 @@ grant all on public.docs, public.push_subs, public.push_log, public.app_config t
 do $$ begin
   alter publication supabase_realtime add table public.docs;
 exception when duplicate_object then null; end $$;
+
+-- Sprint 0: AI usage per person per month (server-only: no policies, only the server's secret key can touch it).
+create table if not exists public.ai_usage (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  month text not null,
+  input_tokens bigint not null default 0,
+  output_tokens bigint not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, month)
+);
+alter table public.ai_usage enable row level security;
+grant all on public.ai_usage to service_role;
