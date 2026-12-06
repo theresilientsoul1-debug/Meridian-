@@ -15,6 +15,6 @@ export default async (req) => {
   const put = body => sb.from('docs').upsert({ user_id: uid, id: 'job-' + jobId, body, updated_at: new Date().toISOString() });
   if (r.error) { await put({ status: 'done', result: { ok: false, reason: 'error' } }); return; }
   await put({ status: 'running', purpose: r.body.purpose });
-  let result; try { result = await ask(sb, uid, r.job); } catch (_) { result = { ok: false, reason: 'error' }; }
+  let result; try { result = await ask(sb, uid, r.job, { background: true }); } catch (_) { result = { ok: false, reason: 'error' }; }
   await put({ status: 'done', result });
 };
