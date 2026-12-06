@@ -347,3 +347,26 @@ export function sessionLocal(key, trader, tz) {
 /* ---------- AI budget ---------- */
 export const monthKey = ms => new Date(ms).toISOString().slice(0, 7);
 export function budgetLeft(used, limit) { return Math.max(0, (limit || 0) - (used || 0)); }
+
+/* ---------- onboarding proposal ---------- */
+// "09:30" → 570. Returns null for anything that isn't a 24-hour time.
+export function parseHM(str) {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(String(str || '')); if (!m) return null;
+  const h = +m[1], mi = +m[2]; if (h > 24 || mi > 59 || (h === 24 && mi)) return null;
+  return h * 60 + mi;
+}
+// Turns the AI's suggested day into template blocks: snapped to 15 minutes, crossing midnight where the end is earlier,
+// overlapping blocks dropped (the first one wins). NY blocks are compared on a reference weekday.
+export function templateFromProposal(list, catId, refKey, tz) {
+  const out = [], kept = [];
+  for (const x of (Array.isArray(list) ? list : [])) {
+    let s = parseHM(x.start), e = parseHM(x.end); if (s == null || e == null) continue;
+    s = snap(s); e = snap(e); if (e <= s) e += MIN; if (e - s < 15 || e - s > MIN) continue;
+    const b = { s, e, c: catId(x.category), t: String(x.name || '').slice(0, 60) || 'Block' };
+    if (x.nyTime) b.ny = true;
+    const r = resolvePlanBlock(refKey, b, tz);
+    if (kept.some(k => r.s < k.e && r.e > k.s)) continue;
+    kept.push({ s: r.s, e: r.e }); out.push(b);
+  }
+  return out;
+}

@@ -504,7 +504,7 @@ function render() {
   const tr = S.settings && S.settings.trader, ses = tr && tr.on ? C.sessionLocal(S.sel, tr, TZ) : null;
   $('day-rel').textContent = [relLabel(S.sel), mk.status === 'closed' || mk.status === 'early' ? mk.label : '', ses && !ses.closed ? 'NY open ' + fmtT(ses.open) : ''].filter(Boolean).join(' · ');
   $('go-today').hidden = S.sel === t;
-  renderWeek(); renderDial(); renderNow(); renderAgenda(); renderInbox(); renderReview('review-card', 'review-h');
+  renderWeek(); renderDial(); renderNow(); renderFocus(); renderAgenda(); renderInbox(); renderReview('review-card', 'review-h');
 }
 
 /* ---------- the dial: select, drag handles, move, draw ----------
@@ -1145,6 +1145,157 @@ function openItem(id) {
   });
 }
 
+/* ---------- your focus (projects from onboarding) ---------- */
+const onboarded = () => !!(S.profile && S.profile.onboardedAt);
+function renderFocus() {
+  const el = $('focus-card'); if (!el) return;
+  if (!S.settings || !S.profile || S.sel !== todayKey()) { el.hidden = true; return; }
+  const focus = ((S.projects && S.projects.items) || []).filter(p => p.focus && p.status !== 'paused');
+  if (!onboarded()) {
+    if (S.profile.onboardingLater === todayKey()) { el.hidden = true; return; }
+    el.hidden = false;
+    el.innerHTML = `<div class="card-h"><h2 id="focus-h">Let Meridian get to know you</h2></div>
+      <p class="finding" style="margin-bottom:12px">A short conversation about your work, your projects and your next 12 weeks. About 10 minutes. You can stop any time and pick up later.</p>
+      <div class="row-actions"><button type="button" class="btn-primary" data-act="onboard">Start</button><button type="button" class="btn-text" data-act="onboard-later">Not today</button></div>`;
+    return;
+  }
+  if (!focus.length) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<div class="card-h"><h2 id="focus-h">Your focus</h2><span class="aside">This season</span></div>` +
+    focus.map(p => `<div class="focus-row"><span class="dot" style="background:${cat(p.cats && p.cats[0]).color}"></span><div style="min-width:0"><div class="t">${esc(p.name)}</div><div class="s note">${esc(p.goal || '')}${p.nextStep ? (p.goal ? ' · ' : '') + 'Next: ' + esc(p.nextStep) : ''}</div></div></div>`).join('');
+}
+$('focus-card').addEventListener('click', e => {
+  const a = e.target.closest('[data-act]')?.dataset.act;
+  if (a === 'onboard') openOnboarding();
+  if (a === 'onboard-later') change(['profile'], () => { S.profile.onboardingLater = todayKey(); });
+});
+
+/* ---------- onboarding: a short conversation, then a setup you accept item by item ---------- */
+const OB_FIRST = 'Let’s set Meridian up around your real life. There are no wrong answers, and you can stop whenever you like.\n\nTo start: what do you do, and what fills most of your week?';
+function obCtx() {
+  const k = todayKey(), tr = S.settings.trader || {};
+  const ses = tr.on ? C.sessionLocal(C.isWeekday(k) ? k : addDays(k, (8 - C.weekday(k)) % 7 || 1), tr, TZ) : null;
+  return { cats: cats().map(c => c.name), trader: !!tr.on, session: ses && !ses.closed ? fmtT(tr.openNy) + ' ET, which is ' + fmtT(ses.open) + ' their time' : '', today: longDate(k) };
+}
+function openOnboarding(restart) {
+  if (!S.profile) S.profile = C.emptyDoc('profile');
+  const ob = S.profile.onboarding && !restart ? S.profile.onboarding : { turns: [{ r: 'ai', t: OB_FIRST }], ready: false };
+  let busy = false, aiDown = false;
+  const saveOb = () => { S.profile.onboarding = ob; save('profile'); };
+  openSheet(`<div><h3>Getting to know you</h3><div class="sub">Answer in your own words. Short is fine.</div></div>
+    <div class="chat" id="ob-chat" aria-live="polite"></div>
+    <div class="field"><label for="ob-in" class="lab">Your answer</label><textarea id="ob-in" class="answer" rows="3"></textarea></div>
+    <div class="err" id="ob-err" hidden></div>
+    <div class="sheet-foot"><button type="button" class="btn-text" data-x="close">Pause</button><span class="grow"></span><button type="button" class="btn-ghost" data-x="propose" id="ob-prop" hidden>See my setup</button><button type="button" class="btn-primary" data-x="send">Send</button></div>`, sh => {
+    const chat = sh.querySelector('#ob-chat'), inp = sh.querySelector('#ob-in'), err = sh.querySelector('#ob-err');
+    const draw = (waiting) => {
+      chat.innerHTML = ob.turns.map(x => `<div class="msg ${x.r}">${esc(x.t)}</div>`).join('') + (waiting ? '<div class="msg ai wait">…</div>' : '');
+      chat.scrollTop = chat.scrollHeight;
+      sh.querySelector('#ob-prop').hidden = !(ob.ready || ob.turns.filter(x => x.r === 'me').length >= 3);
+    };
+    const showErr = m => { err.hidden = !m; err.textContent = m || ''; };
+    draw();
+    async function send() {
+      const t = inp.value.trim(); if (!t || busy) return;
+      busy = true; showErr(''); ob.turns.push({ r: 'me', t: t.slice(0, 1500) }); inp.value = ''; saveOb(); draw(true);
+      const a = await aiJob({ purpose: 'onboard', turns: ob.turns, ctx: obCtx() });
+      busy = false;
+      if (a.ok && a.data && a.data.reply) { ob.turns.push({ r: 'ai', t: a.data.reply }); ob.ready = ob.ready || !!a.data.ready; saveOb(); draw(); inp.focus(); return; }
+      draw();
+      if (a.reason === 'off' || a.reason === 'local' || a.reason === 'budget') { aiDown = true; sheetRoot.innerHTML = ''; openOnboardingForm(AI_WHY[a.reason]); return; }
+      showErr((AI_WHY[a.reason] || AI_WHY.error) + ' Your answer is saved.');
+    }
+    sh.addEventListener('click', async e => {
+      const x = e.target.closest('[data-x]')?.dataset.x;
+      if (x === 'close') { closeSheet(); toast('Paused. Pick up any time from Settings.'); }
+      if (x === 'send') send();
+      if (x === 'propose') {
+        if (busy) return; busy = true; showErr(''); const b = e.target.closest('[data-x]'); b.disabled = true; b.textContent = 'Putting it together…';
+        const a = await aiJob({ purpose: 'onboard-propose', turns: ob.turns, ctx: obCtx() });
+        busy = false; b.disabled = false; b.textContent = 'See my setup';
+        if (a.ok && a.data) { sheetRoot.innerHTML = ''; openProposal(a.data); }
+        else showErr((AI_WHY[a.reason] || AI_WHY.error) + ' Try again in a moment.');
+      }
+    });
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
+  });
+  if (!aiDown) setTimeout(() => sheetRoot.querySelector('#ob-in')?.focus(), 50);
+}
+// Add a project, or update the one with the same name (so talking it through again doesn't duplicate anything).
+function upsertProject(p) {
+  S.projects ||= C.emptyDoc('projects');
+  const old = S.projects.items.find(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase());
+  if (!old) { S.projects.items.push(p); return; }
+  for (const f of ['goal', 'nextStep']) if (p[f]) old[f] = p[f];
+  if (p.weeklyMin) old.weeklyMin = p.weeklyMin;
+  old.focus = p.focus || old.focus; old.cats = p.cats; old.status = 'active';
+}
+function catIdFor(name, extra) {
+  const n = String(name || '').trim().toLowerCase();
+  const c = cats().concat(extra || []).find(x => x.name.toLowerCase() === n) || cats().find(x => n && (x.name.toLowerCase().startsWith(n) || n.startsWith(x.name.toLowerCase())));
+  return c ? c.id : (cats()[0] || {}).id;
+}
+function openProposal(p) {
+  const projects = (p.projects || []).slice(0, 6), newCats = (p.newCategories || []).slice(0, 3).filter(n => !cats().some(c => c.name.toLowerCase() === String(n).toLowerCase()));
+  const used = cats().map(c => c.color);
+  const addCats = newCats.map((n, i) => ({ id: 'c-' + newId(), name: String(n).slice(0, 30), color: PALETTE.filter(x => !used.includes(x))[i] || PALETTE[i % PALETTE.length] }));
+  const ref = (() => { let k = addDays(todayKey(), 1); while (C.marketDay(k).status !== 'open') k = addDays(k, 1); return k; })();
+  const blocks = C.templateFromProposal(p.dayTemplate, n => catIdFor(n, addCats), ref, TZ);
+  const row = (key, title, sub, on = true) => `<label class="pick"><input type="checkbox" data-k="${key}"${on ? ' checked' : ''}><span><div class="t">${title}</div>${sub ? `<div class="s">${sub}</div>` : ''}</span></label>`;
+  openSheet(`<div><h3>Your suggested setup</h3><div class="sub">Keep what fits, untick what doesn’t. You can change all of it later.</div></div>
+    <div class="field"><label for="pr-sum">About you</label><textarea id="pr-sum" class="answer" rows="4">${esc(p.summary || '')}</textarea></div>
+    ${projects.length ? `<div class="field"><span class="lab">Projects</span>${projects.map((x, i) => row('p' + i, esc(x.name) + (x.focus ? ' <span class="note">· focus</span>' : ''), [esc(x.goal), x.weeklyHours ? x.weeklyHours + 'h a week' : '', x.nextStep ? 'Next: ' + esc(x.nextStep) : ''].filter(Boolean).join(' · '))).join('')}</div>` : ''}
+    ${addCats.length ? `<div class="field"><span class="lab">New categories</span>${addCats.map((c, i) => row('c' + i, esc(c.name), '')).join('')}</div>` : ''}
+    ${blocks.length ? `<div class="field"><span class="lab">Your typical day, as a template</span>${blocks.map((b, i) => { const r = C.resolvePlanBlock(ref, b, TZ); return row('b' + i, esc(b.t), fmtR(r.s, r.e) + (b.ny ? ' · follows New York time' : '') + ' · ' + esc(cat(b.c).name === 'Other' ? (addCats.find(c => c.id === b.c) || {}).name || 'Other' : cat(b.c).name)); }).join('')}
+      <label class="switch"><span>Use it for tomorrow<br><span class="note">Only adds blocks where tomorrow is still free</span></span><input type="checkbox" id="pr-tmr"></label></div>` : ''}
+    ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
+    <div class="sheet-foot"><button type="button" class="btn-text" data-x="back">Back to the conversation</button><span class="grow"></span><button type="button" class="btn-primary" data-x="save">Save</button></div>`, sh => {
+    sh.addEventListener('click', e => {
+      const x = e.target.closest('[data-x]')?.dataset.x;
+      if (x === 'back') { sheetRoot.innerHTML = ''; openOnboarding(); }
+      if (x !== 'save') return;
+      const on = k => { const el = sh.querySelector(`[data-k="${k}"]`); return el ? el.checked : false; };
+      const keepCats = addCats.filter((c, i) => on('c' + i));
+      const keepBlocks = blocks.filter((b, i) => on('b' + i)).map(b => keepCats.length < addCats.length && addCats.some(c => c.id === b.c && !keepCats.includes(c)) ? { ...b, c: catIdFor('', []) } : b);
+      const now = new Date().toISOString(), sum = sh.querySelector('#pr-sum').value.trim(), tmr = sh.querySelector('#pr-tmr')?.checked;
+      const ids = ['profile', 'projects', 'settings'];
+      const tk = addDays(todayKey(), 1); if (tmr) ids.push('d-' + tk);
+      sheetRoot.innerHTML = '';
+      change(ids, () => {
+        S.profile.about = sum; S.profile.roles = (p.roles || []).slice(0, 6); S.profile.onboardedAt = now; delete S.profile.onboardingLater;
+        S.projects ||= C.emptyDoc('projects');
+        projects.forEach((x, i) => { if (!on('p' + i)) return; upsertProject({ id: 'p-' + newId(), name: String(x.name).slice(0, 60), goal: String(x.goal || '').slice(0, 200), focus: !!x.focus, weeklyMin: Math.round((+x.weeklyHours || 0) * 60), cats: [catIdFor(x.category, keepCats)], nextStep: String(x.nextStep || '').slice(0, 120), status: 'active', createdAt: now }); });
+        S.settings.cats = cats().concat(keepCats);
+        if (keepBlocks.length) { S.settings.templates ||= []; const tpl = { id: 'tpl-' + newId(), name: 'My day', blocks: keepBlocks }; S.settings.templates.push(tpl); if (tmr) applyTemplate(tk, tpl, true); }
+      }, 'Saved. Meridian is set up around you.');
+    });
+  });
+}
+// Without AI: a short form that fills the same profile and projects.
+function openOnboardingForm(why) {
+  openSheet(`<div><h3>Getting to know you</h3><div class="sub">${esc(why || '')} Here’s the short version instead.</div></div>
+    <div class="field"><label for="of-about">What do you do, and what fills your week?</label><textarea id="of-about" class="answer" rows="3">${esc(S.profile.about || '')}</textarea></div>
+    <div class="field"><label for="of-proj">Your projects, one per line</label><textarea id="of-proj" class="answer" rows="4" placeholder="Trading&#10;Course launch&#10;Grow on X"></textarea></div>
+    <div class="field"><label for="of-focus">Which matter most in the next 12 weeks? Up to 3, one per line</label><textarea id="of-focus" class="answer" rows="3"></textarea></div>
+    <div class="sheet-foot"><button type="button" class="btn-text" data-x="close">Later</button><span class="grow"></span><button type="button" class="btn-primary" data-x="save">Save</button></div>`, sh => {
+    sh.addEventListener('click', e => {
+      const x = e.target.closest('[data-x]')?.dataset.x;
+      if (x === 'close') closeSheet();
+      if (x !== 'save') return;
+      const lines = q => sh.querySelector(q).value.split('\n').map(s => s.trim()).filter(Boolean);
+      const proj = lines('#of-proj').slice(0, 10), focus = lines('#of-focus').slice(0, 3).map(s => s.toLowerCase());
+      const all = proj.concat(focus.filter(f => !proj.some(p => p.toLowerCase() === f)).map(f => f[0].toUpperCase() + f.slice(1)));
+      const now = new Date().toISOString(), about = sh.querySelector('#of-about').value.trim();
+      sheetRoot.innerHTML = '';
+      change(['profile', 'projects'], () => {
+        S.profile.about = about; S.profile.onboardedAt = now; delete S.profile.onboardingLater;
+        S.projects ||= C.emptyDoc('projects');
+        for (const n of all) upsertProject({ id: 'p-' + newId(), name: n.slice(0, 60), goal: '', focus: focus.includes(n.toLowerCase()), weeklyMin: 0, cats: [C.guessCat(n, cats()) || (cats()[0] || {}).id], nextStep: '', status: 'active', createdAt: now });
+      }, 'Saved');
+    });
+  });
+}
+
 /* ---------- settings ---------- */
 function urlB64(b64) { const p = '='.repeat((4 - b64.length % 4) % 4), raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...raw].map(c => c.charCodeAt(0))); }
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -1181,7 +1332,26 @@ async function aiCall(method, body) {
     return await r.json().catch(() => ({ ok: false, reason: 'error' }));
   } catch (_) { return { ok: false, reason: 'offline' }; }
 }
-const AI_WHY = { off: 'AI isn’t switched on yet. The Anthropic key needs adding in Netlify.', budget: 'This month’s AI budget is used up. Meridian keeps working as normal.', busy: 'AI is busy right now. Try again in a minute.', offline: 'You’re offline. AI needs a connection.', local: 'AI needs you signed in.', declined: 'AI couldn’t answer that one.', error: 'AI didn’t answer. Meridian keeps working as normal.' };
+// Long jobs (onboarding) run in the background on the server; the answer lands in a docs row we read, then delete.
+async function aiJob(body) {
+  if (mode !== 'cloud' || !sb) return { ok: false, reason: 'local' };
+  const jobId = newId() + newId(), id = 'job-' + jobId;
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session && data.session.access_token;
+    const r = await fetch('/api/ai-job-background', { method: 'POST', headers: { authorization: 'Bearer ' + tok, 'content-type': 'application/json' }, body: JSON.stringify({ ...body, jobId }) });
+    if (!r.ok && r.status !== 202) return { ok: false, reason: 'error' };
+  } catch (_) { return { ok: false, reason: 'offline' }; }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 5 * 60 * 1000) {
+    await new Promise(res => setTimeout(res, Date.now() - t0 < 30000 ? 1500 : 3000));
+    try {
+      const { data: row } = await sb.from('docs').select('body').eq('id', id).maybeSingle();
+      if (row && row.body && row.body.status === 'done') { sb.from('docs').delete().eq('id', id).then(() => {}, () => {}); return row.body.result || { ok: false, reason: 'error' }; }
+    } catch (_) {}
+  }
+  return { ok: false, reason: 'error' };
+}
+const AI_WHY = { off: 'AI isn’t switched on yet. An AI key needs adding in Netlify.', budget: 'This month’s AI budget is used up. Meridian keeps working as normal.', busy: 'AI is busy right now. Try again in a minute.', offline: 'You’re offline. AI needs a connection.', local: 'AI needs you signed in.', declined: 'AI couldn’t answer that one.', error: 'AI didn’t answer. Meridian keeps working as normal.' };
 const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
 function openSettings() {
   const cs = cats().map(c => ({ ...c })), st = S.settings, nt = { start: true, checkin: true, shutdown: true, ...(st.notify || {}) }, tr = { ...C.DEFAULT_TRADER, ...(st.trader || {}) };
@@ -1202,6 +1372,8 @@ function openSettings() {
       <div class="two"><div class="field"><label for="tr-prep">Prep before the open</label><select id="tr-prep">${lenOpts(tr.prepMin, [0, 15, 30, 45, 60, 90])}</select></div>
         <div class="field"><label for="tr-rev">Review after the session</label><select id="tr-rev">${lenOpts(tr.reviewMin, [0, 5, 10, 15, 30])}</select></div></div>
       <p class="note num" id="tr-today"></p></div>
+    <div class="field"><h4>About you</h4><p class="note">${onboarded() ? esc((S.profile.about || '').slice(0, 160)) + ((S.profile.about || '').length > 160 ? '…' : '') : 'Meridian doesn’t know you yet.'}</p>
+      <div class="row-actions"><button type="button" class="btn-ghost" data-x="onboard">${onboarded() ? 'Talk it through again' : (S.profile && S.profile.onboarding ? 'Continue getting to know you' : 'Get to know me')}</button></div></div>
     <div class="field"><h4>AI</h4><p class="note" id="ai-status">Checking…</p>
       <div class="field"><label for="ai-budget">Monthly budget</label><select id="ai-budget">${[[200000, 'Small (200k tokens, about $2)'], [500000, 'Normal (500k tokens, about $5)'], [1000000, 'Generous (1M tokens, about $10)']].map(([v, l]) => `<option value="${v}"${v === ((st.ai && st.ai.monthlyTokens) || 500000) ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="row-actions"><button type="button" class="btn-ghost" data-x="ai-test">Test AI</button></div></div>
@@ -1221,7 +1393,7 @@ function openSettings() {
     };
     aiCall('GET').then(a => {
       const el = sh.querySelector('#ai-status'); if (!el) return;
-      el.textContent = a.enabled === undefined ? AI_WHY[a.reason] || AI_WHY.error : !a.enabled ? AI_WHY.off : !a.ready ? 'AI key is set, but the Supabase step for AI isn’t done yet.' : 'On. ' + fmtTok(a.used) + ' of ' + fmtTok(a.limit) + ' tokens used this month.';
+      el.textContent = a.enabled === undefined ? AI_WHY[a.reason] || AI_WHY.error : !a.enabled ? AI_WHY.off : !a.ready ? 'AI key is set, but the Supabase step for AI isn’t done yet.' : 'On: ' + [a.providers && a.providers.claude ? 'Claude (onboarding' + (a.providers.gemini ? ')' : ' and quick jobs)') : '', a.providers && a.providers.gemini ? 'Gemini (quick jobs)' : ''].filter(Boolean).join(', ') + '. ' + (a.providers && a.providers.claude ? fmtTok(a.used) + ' of ' + fmtTok(a.limit) + ' Claude tokens used this month.' : 'Add a Claude key for onboarding.');
     });
     trToday(); ['#tr-open', '#tr-end', '#tr-prep'].forEach(q => sh.querySelector(q).addEventListener('change', trToday));
     pushStatus().then(ps => {
@@ -1238,6 +1410,7 @@ function openSettings() {
       if (x === 'cat-add') { sh.querySelectorAll('[data-cn]').forEach(inp => { cs[+inp.dataset.cn].name = inp.value.trim() || 'Untitled'; }); const used = cs.map(c => c.color); cs.push({ id: 'c-' + newId(), name: 'New category', color: PALETTE.find(p => !used.includes(p)) || PALETTE[0] }); drawCats(); sh.querySelector(`[data-cn="${cs.length - 1}"]`).select(); }
       if (x === 'push-on') { if (await enablePush()) { sh.querySelector('#push-status').textContent = 'On for this device.'; sh.querySelector('#push-actions').innerHTML = '<button type="button" class="btn-ghost" data-x="push-test">Send a test</button>'; } }
       if (x === 'push-test') testPush();
+      if (x === 'onboard') { sheetRoot.innerHTML = ''; openOnboarding(onboarded()); }
       if (x === 'ai-test') { const b = e.target.closest('[data-x]'); b.disabled = true; const a = await aiCall('POST', { purpose: 'ping' }); b.disabled = false; toast(a.ok ? a.text : (AI_WHY[a.reason] || AI_WHY.error)); }
       if (x === 'export') { const txt = JSON.stringify({ meridian: 3, settings: S.settings, days: S.days, inbox: S.inbox, profile: S.profile, projects: S.projects }); try { await navigator.clipboard.writeText(txt); toast('Backup copied'); } catch (_) { sh.querySelector('#imp').value = txt; sh.querySelector('#imp').select(); toast('Select all and copy the text below'); } }
       if (x === 'import') importData(sh.querySelector('#imp').value);
@@ -1404,3 +1577,4 @@ setInterval(() => {
 }, 1000);
 
 boot();
+if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal };
