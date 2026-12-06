@@ -168,14 +168,22 @@ export function pendingCheckins(days, tz, now) {
 
 /* ---------- notification events ---------- */
 // Events on day `key`, in key's minutes: block starts, block ends (check-ins) and the evening shutdown.
+// Calm by design: when one block ends and the next starts within 15 minutes, you get one notification for both
+// ("Did X happen? Next: Y at 3 pm"), not two. Events you told the planner about (dentist, travel) get a heads-up 15 minutes early.
 export function dayEvents(days, key, settings, tz) {
   const out = []; const d = days[key];
   const n = settings && settings.notify || {};
-  if (d) for (const raw of d.plan || []) {
-    if (raw.c === 'sleep') continue;
-    const b = resolvePlanBlock(key, raw, tz); if (b.closed) continue;
-    if (n.start !== false) out.push({ at: b.s, kind: 'start', key: key + ':' + raw.id + ':start', b });
-    if (n.checkin !== false && !(d.skip || []).includes(raw.id)) out.push({ at: b.e, kind: 'end', key: key + ':' + raw.id + ':end', b });
+  if (d) {
+    const list = (d.plan || []).filter(r => r.c !== 'sleep').map(raw => ({ raw, b: resolvePlanBlock(key, raw, tz) })).filter(x => !x.b.closed);
+    const checks = x => n.checkin !== false && !(d.skip || []).includes(x.raw.id);
+    const ends = new Map();
+    if (n.checkin !== false) for (const x of list) if (checks(x)) { const ev = { at: x.b.e, kind: 'end', key: key + ':' + x.raw.id + ':end', b: x.b }; ends.set(x, ev); out.push(ev); }
+    if (n.start !== false) for (const x of list) {
+      if (x.raw.event) { out.push({ at: x.b.s - 15, kind: 'start', lead: 15, key: key + ':' + x.raw.id + ':start', b: x.b }); continue; }
+      const prev = list.filter(y => y !== x && ends.has(y) && y.b.e <= x.b.s && x.b.s - y.b.e <= 15).sort((p, q) => q.b.e - p.b.e)[0];
+      if (prev && !ends.get(prev).next) { ends.get(prev).next = x.b; continue; }
+      out.push({ at: x.b.s, kind: 'start', key: key + ':' + x.raw.id + ':start', b: x.b });
+    }
   }
   if (n.shutdown !== false && settings && settings.shutdownAt != null) out.push({ at: settings.shutdownAt, kind: 'shutdown', key: key + ':shutdown' });
   return out;
@@ -190,11 +198,16 @@ export function dueEvents(days, settings, tz, now, windowMin = 3) {
   }
   return out;
 }
-export function eventMessage(ev, days, catName) {
+// checkedIn: the ended block was already confirmed in the app, so only the "next" part is still worth sending.
+export function eventMessage(ev, days, catName, checkedIn = false) {
   if (ev.kind === 'shutdown') return { title: 'Close the day', body: 'Two minutes: confirm today and plan tomorrow.', tag: 'shutdown' };
-  const b = ev.b, name = b.t || catName(b.c);
-  if (ev.kind === 'start') return { title: name + ' · ' + fmtR(b.s, b.e), body: b.f ? 'First step: ' + b.f : 'Starting now.', tag: 'start-' + b.id };
-  return { title: 'Did ' + name + ' happen?', body: 'Tap to check in: yes, partly or no.', tag: 'end-' + b.id };
+  const b = ev.b, name = b.t || catName(b.c), nx = ev.next, nxName = nx && (nx.t || catName(nx.c));
+  if (ev.kind === 'start') {
+    if (ev.lead) return { title: name + ' at ' + fmtT(b.s), body: 'In ' + ev.lead + ' minutes · until ' + fmtT(b.e) + '.', tag: 'start-' + b.id };
+    return { title: name + ' · ' + fmtR(b.s, b.e), body: b.f ? 'First step: ' + b.f : 'Starting now.', tag: 'start-' + b.id };
+  }
+  if (checkedIn) return nx ? { title: nxName + ' · ' + fmtR(nx.s, nx.e), body: nx.f ? 'First step: ' + nx.f : 'Up next.', tag: 'start-' + nx.id } : null;
+  return { title: 'Did ' + name + ' happen?', body: 'Tap to check in: yes, partly or no.' + (nx ? ' Next: ' + nxName + ' at ' + fmtT(nx.s) + '.' : ''), tag: 'end-' + b.id };
 }
 
 /* ---------- totals ---------- */

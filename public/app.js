@@ -1938,7 +1938,13 @@ async function enablePush() {
     const { error } = await sb.from('push_subs').upsert({ endpoint: js.endpoint, user_id: uid, sub: js, tz: TZ });
     if (error) { toast('Could not save this device: ' + error.message); return false; }
     toast('Notifications are on for this device'); return true;
-  } catch (e) { console.warn(e); toast('Could not turn on notifications: ' + (e.message || e)); return false; }
+  } catch (e) {
+    console.warn(e);
+    // Brave turns off the push service by default.
+    if (navigator.brave) toast('Brave blocks notifications until you switch on “Use Google services for push messaging” in Brave Settings › Privacy and security. Then try again.');
+    else toast('Could not turn on notifications: ' + (e.message || e));
+    return false;
+  }
 }
 async function testPush() {
   const { data } = await sb.auth.getSession(); const tok = data.session && data.session.access_token;
@@ -2022,6 +2028,8 @@ function openSettings() {
       const s = sh.querySelector('#push-status'), a = sh.querySelector('#push-actions'); if (!s) return;
       if (!ps.ok) { s.textContent = ps.text; return; }
       s.textContent = ps.on ? 'On for this device.' : 'Off for this device.';
+      // Every device keeps its own subscription, so the phone and the computer both get reminders.
+      if (sb && uid) sb.from('push_subs').select('endpoint', { count: 'exact', head: true }).eq('user_id', uid).then(({ count }) => { if (count && s.isConnected) s.textContent += ' ' + count + ' device' + (count === 1 ? '' : 's') + ' in total get your reminders.'; }, () => {});
       a.innerHTML = (ps.on ? '' : '<button type="button" class="btn-primary" data-x="push-on">Turn on for this device</button>') + (ps.on ? '<button type="button" class="btn-ghost" data-x="push-test">Send a test</button>' : '');
     });
     sh.addEventListener('click', async e => {

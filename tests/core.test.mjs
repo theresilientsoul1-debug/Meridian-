@@ -206,4 +206,17 @@ t('fitWeekPlan: events first, each task once a week, only free time', () => {
   assert.deepEqual(r.placed, [{ day: '2026-12-07', ref: 'a', s: 600, e: 660 }]); // a only once; b clashes with the dentist; 12-09 isn't in the week
   assert.ok(r.skipped.includes('event: Too late') && r.skipped.includes('b'));
 });
+t('notifications: back-to-back blocks share one message; events get a heads-up', () => {
+  const settings = { notify: {}, shutdownAt: 1305 };
+  const days = { '2026-12-07': { plan: [{ id: 'a', s: 600, e: 660, c: 'study', t: 'Course' }, { id: 'b', s: 670, e: 715, c: 'gym', t: 'Gym' }, { id: 'c', s: 900, e: 960, c: 'home', t: 'Dentist', event: true }, { id: 'z', s: 1380, e: 1860, c: 'sleep' }], skip: [] } };
+  const ev = C.dayEvents(days, '2026-12-07', settings, TZ);
+  const kinds = ev.map(e => e.kind + ':' + (e.b ? e.b.id : '') + '@' + e.at).sort();
+  assert.deepEqual(kinds, ['end:a@660', 'end:b@715', 'end:c@960', 'shutdown:@1305', 'start:a@600', 'start:c@885'].sort());
+  const endA = ev.find(e => e.key.endsWith('a:end'));
+  const m = C.eventMessage(endA, days, () => 'X');
+  assert.match(m.body, /Next: Gym at 11:10 am/);
+  assert.equal(C.eventMessage(endA, days, () => 'X', true).title, 'Gym · 11:10 – 11:55 am');
+  assert.equal(C.eventMessage(ev.find(e => e.key.endsWith('c:start')), days, () => 'X').title, 'Dentist at 3 pm');
+  assert.equal(C.eventMessage(ev.find(e => e.key.endsWith('b:end')), days, () => 'X', true), null);
+});
 console.log(n + ' tests passed');
