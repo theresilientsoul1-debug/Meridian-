@@ -275,7 +275,7 @@ export function defaultSettings(tz) {
 /* ---------- schema versions and upgrades ---------- */
 // Every doc carries schemaVersion. Old docs are upgraded in memory when they load; the new shape is saved
 // the next time the doc changes. Unknown fields are always kept, so an older app never loses newer data.
-export const SCHEMA = { settings: 3, day: 2, inbox: 2, profile: 1, projects: 1 };
+export const SCHEMA = { settings: 3, day: 2, inbox: 2, profile: 1, projects: 2 };
 export function docKind(id) {
   if (id === 'settings' || id === 'inbox' || id === 'profile' || id === 'projects') return id;
   if (/^d-\d{4}-\d{2}-\d{2}$/.test(id)) return 'day';
@@ -303,7 +303,9 @@ export function migrateDoc(id, body) {
   } else if (kind === 'profile') {
     b.about ||= ''; b.roles ||= []; b.values ||= [];
   } else if (kind === 'projects') {
-    b.items ||= [];
+    // v2: goals → projects → tasks (the map). Tasks are unscheduled until you plan them.
+    b.items = (b.items || []).map(p => ({ ...p, tasks: p.tasks || [] }));
+    b.goals ||= [];
   }
   if (v < SCHEMA[kind] || !b.schemaVersion) b.schemaVersion = SCHEMA[kind];
   return b;
@@ -391,4 +393,28 @@ export function freeGaps(days, key, tz, now, from = 480, to = 1380, min = 30) {
   for (const b of busy) { if (b.s - t >= min) out.push({ s: t, e: Math.min(b.s, to) }); t = Math.max(t, b.e); }
   if (to - t >= min) out.push({ s: t, e: to });
   return out;
+}
+
+/* ---------- the map: goals → projects → tasks ---------- */
+// Open tasks, focus projects first, in the order they were written (the map's order is the plan's order).
+export function openTasks(projects) {
+  const items = (projects && projects.items) || [], out = [];
+  const ordered = items.filter(p => p.status !== 'paused').sort((a, b) => (b.focus ? 1 : 0) - (a.focus ? 1 : 0));
+  for (const p of ordered) for (const t of (p.tasks || [])) if (!t.done) out.push({ ...t, projectId: p.id, project: p.name, goalId: p.goalId || null, cats: p.cats || [], focus: !!p.focus });
+  return out;
+}
+export function tasksDone(project) { return (project.tasks || []).filter(t => t.done).length; }
+// Places tasks, in the order given, into free gaps (first fit). Lengths snap to 15 minutes, 15 min to 4 h.
+// A short breather is left between back-to-back tasks. Returns { placed: [{ id, s, e }], unplaced: [id] }.
+export function placeTasks(gaps, tasks, breather = 0) {
+  const free = (gaps || []).map(g => ({ s: g.s, e: g.e })), placed = [], unplaced = [];
+  for (const t of tasks) {
+    const dur = Math.max(15, Math.min(240, snap(t.dur || 60)));
+    const g = free.find(x => x.e - x.s >= dur);
+    if (!g) { unplaced.push(t.id); continue; }
+    const s = Math.ceil(g.s / 15) * 15; if (g.e - s < dur) { unplaced.push(t.id); continue; }
+    placed.push({ id: t.id, s, e: s + dur });
+    g.s = s + dur + breather;
+  }
+  return { placed, unplaced };
 }

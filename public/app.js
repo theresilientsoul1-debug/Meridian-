@@ -377,6 +377,7 @@ function renderNow() {
       el.innerHTML = `<div class="card-h"><h2 id="now-h">${k === addDays(t, 1) ? 'Tomorrow' : 'Plan ahead'}</h2><span class="aside num">${fmtD(planned)} planned</span></div>
         <p class="finding" style="margin-bottom:12px">${planned ? 'Mark up to three blocks as the ones that matter most, and give each a first step.' : 'Decide the few blocks that matter before the day starts.'}</p>
         ${tpls.length ? `<div class="label" style="margin-bottom:8px">Start from a template</div><div class="chips">${tpls.map(p => `<button type="button" class="chip" data-tpl="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+        <div class="row-actions" style="margin-top:12px"><button type="button" class="btn-ghost" data-act="plan-day">Plan this day from your map</button></div>
         <div class="next"><button type="button" class="btn-text" data-act="go-today">Back to today</button></div>`;
     } else {
       const acts = eff(k), done = acts.filter(b => !b.carried).reduce((s, b) => s + b.e - b.s, 0), assumed = acts.filter(b => b.carried).reduce((s, b) => s + b.e - b.s, 0);
@@ -399,6 +400,7 @@ function renderNow() {
   } else {
     h += `<div class="now-title" style="color:var(--muted)">Free time</div><div class="now-meta">${nx ? 'Until ' + fmtT(nx.s) + ' · ' + fmtD(nx.s - n.min) : 'Nothing else planned today'}</div>`;
   }
+  h += `<div class="row-actions" style="margin-top:12px"><button type="button" class="btn-ghost" data-act="plan-day">Plan my day</button></div>`;
   h += '<div class="sect">';
   if (run) {
     const since = run.b.s + (run.k === t ? 0 : -MIN), sec = (n.min - since) * 60;
@@ -496,8 +498,9 @@ function renderMonth() {
 function render() {
   if (mode === 'cloud' && !uid) return;
   const t = todayKey();
-  $('day-view').hidden = S.view !== 'day'; $('week').hidden = S.view !== 'day'; $('month-view').hidden = S.view !== 'month';
-  $('nav-day').setAttribute('aria-pressed', S.view === 'day'); $('nav-month').setAttribute('aria-pressed', S.view === 'month');
+  $('day-view').hidden = S.view !== 'day'; $('week').hidden = S.view !== 'day'; $('month-view').hidden = S.view !== 'month'; $('life-view').hidden = S.view !== 'life';
+  $('nav-day').setAttribute('aria-pressed', S.view === 'day'); $('nav-month').setAttribute('aria-pressed', S.view === 'month'); $('nav-life').setAttribute('aria-pressed', S.view === 'life');
+  if (S.view === 'life') { renderLife(); return; }
   if (S.view === 'month') { renderMonth(); renderReview('review-card-m', 'review-h-m'); return; }
   const mk = C.marketDay(S.sel);
   $('day-title').textContent = longDate(S.sel);
@@ -955,7 +958,8 @@ function answerCheckin(k, id, ans) {
   const segs = C.subtract([{ s: b.s, e: b.e }], occ(k, 'actual'));
   const made = segs.map(sg => ({ id: newId(), s: sg.s, e: sg.e, c: b.c, t: b.t, from: id }));
   if (!made.length) made.push({ id: newId(), s: b.s, e: b.s, c: b.c, t: b.t, from: id });
-  change(['d-' + k], () => { d.actual.push(...made); logIt(k, ans === 'yes' ? 'confirmed' : 'partly', b); }, ans === 'yes' ? name + ' confirmed' : null);
+  const tp = ans === 'yes' && raw.task && projItems().find(p => p.id === raw.task.p), tk = tp && (tp.tasks || []).find(t => t.id === raw.task.id && !t.done);
+  change(['d-' + k].concat(tk ? ['projects'] : []), () => { d.actual.push(...made); logIt(k, ans === 'yes' ? 'confirmed' : 'partly', b); if (tk) { tk.done = true; tk.doneAt = new Date().toISOString(); } }, ans === 'yes' ? name + ' confirmed' + (tk ? ' · ticked off in ' + tp.name : '') : null);
   if (ans === 'partly') { const m = made[0]; S.sel = k; openEditor('actual', { ...m, srcKey: k, fullS: m.s, fullE: m.e }); }
 }
 function openCheckins() {
@@ -1230,7 +1234,7 @@ function renderFocus() {
   if (!focus.length) { el.hidden = true; return; }
   el.hidden = false;
   el.innerHTML = `<div class="card-h"><h2 id="focus-h">Your focus</h2><span class="aside">This season</span></div>` +
-    focus.map(p => `<div class="focus-row"><span class="dot" style="background:${cat(p.cats && p.cats[0]).color}"></span><div style="min-width:0"><div class="t">${esc(p.name)}</div><div class="s note">${esc(p.goal || '')}${p.nextStep ? (p.goal ? ' · ' : '') + 'Next: ' + esc(p.nextStep) : ''}</div></div></div>`).join('');
+    focus.map(p => `<div class="focus-row"><span class="dot" style="background:${cat(p.cats && p.cats[0]).color}"></span><div style="min-width:0"><div class="t">${esc(p.name)}</div><div class="s note">${(() => { const gl = p.goal || ((S.projects.goals || []).find(g => g.id === p.goalId) || {}).name || ''; const nx = (p.tasks || []).find(t => !t.done); const step = nx ? nx.t : p.nextStep; return esc(gl) + (step ? (gl ? ' · ' : '') + 'Next: ' + esc(step) : ''); })()}</div></div></div>`).join('');
 }
 $('focus-card').addEventListener('click', e => {
   const a = e.target.closest('[data-act]')?.dataset.act;
@@ -1297,6 +1301,8 @@ function upsertProject(p) {
   for (const f of ['goal', 'nextStep']) if (p[f]) old[f] = p[f];
   if (p.weeklyMin) old.weeklyMin = p.weeklyMin;
   old.focus = p.focus || old.focus; old.cats = p.cats; old.status = 'active';
+  if (p.goalId) old.goalId = p.goalId;
+  old.tasks ||= []; for (const t of (p.tasks || [])) if (!old.tasks.some(x => x.t.trim().toLowerCase() === t.t.trim().toLowerCase())) old.tasks.push(t);
 }
 function catIdFor(name, extra) {
   const n = String(name || '').trim().toLowerCase();
@@ -1304,7 +1310,7 @@ function catIdFor(name, extra) {
   return c ? c.id : (cats()[0] || {}).id;
 }
 function openProposal(p) {
-  const projects = (p.projects || []).slice(0, 6), newCats = (p.newCategories || []).slice(0, 3).filter(n => !cats().some(c => c.name.toLowerCase() === String(n).toLowerCase()));
+  const goalsP = (p.goals || []).slice(0, 3).filter(g => g && g.name), projects = (p.projects || []).slice(0, 6), newCats = (p.newCategories || []).slice(0, 3).filter(n => !cats().some(c => c.name.toLowerCase() === String(n).toLowerCase()));
   const used = cats().map(c => c.color);
   const addCats = newCats.map((n, i) => ({ id: 'c-' + newId(), name: String(n).slice(0, 30), color: PALETTE.filter(x => !used.includes(x))[i] || PALETTE[i % PALETTE.length] }));
   const ref = (() => { let k = addDays(todayKey(), 1); while (C.marketDay(k).status !== 'open') k = addDays(k, 1); return k; })();
@@ -1312,7 +1318,8 @@ function openProposal(p) {
   const row = (key, title, sub, on = true) => `<label class="pick"><input type="checkbox" data-k="${key}"${on ? ' checked' : ''}><span><div class="t">${title}</div>${sub ? `<div class="s">${sub}</div>` : ''}</span></label>`;
   openSheet(`<div><h3>Your suggested setup</h3><div class="sub">Keep what fits, untick what doesn’t. You can change all of it later.</div></div>
     <div class="field"><label for="pr-sum">About you</label><textarea id="pr-sum" class="answer" rows="4">${esc(p.summary || '')}</textarea></div>
-    ${projects.length ? `<div class="field"><span class="lab">Projects</span>${projects.map((x, i) => row('p' + i, esc(x.name) + (x.focus ? ' <span class="note">· focus</span>' : ''), [esc(x.goal), x.weeklyHours ? x.weeklyHours + 'h a week' : '', x.nextStep ? 'Next: ' + esc(x.nextStep) : ''].filter(Boolean).join(' · '))).join('')}</div>` : ''}
+    ${goalsP.length ? `<div class="field"><span class="lab">Goals for the next 12 weeks</span>${goalsP.map((g, i) => row('g' + i, esc(g.name), esc(g.why || ''))).join('')}</div>` : ''}
+    ${projects.length ? `<div class="field"><span class="lab">Projects, with tasks to pick from</span>${projects.map((x, i) => row('p' + i, esc(x.name) + (x.focus ? ' <span class="note">· focus</span>' : ''), [x.goal ? '→ ' + esc(x.goal) : '', x.weeklyHours ? x.weeklyHours + 'h a week' : '', (x.tasks || []).length ? (x.tasks || []).length + ' tasks: ' + (x.tasks || []).slice(0, 3).map(t => esc(t.name)).join(', ') + ((x.tasks || []).length > 3 ? '…' : '') : ''].filter(Boolean).join(' · '))).join('')}</div>` : ''}
     ${addCats.length ? `<div class="field"><span class="lab">New categories</span>${addCats.map((c, i) => row('c' + i, esc(c.name), '')).join('')}</div>` : ''}
     ${blocks.length ? `<div class="field"><span class="lab">Your typical day, as a template</span>${blocks.map((b, i) => { const r = C.resolvePlanBlock(ref, b, TZ); return row('b' + i, esc(b.t), fmtR(r.s, r.e) + (b.ny ? ' · follows New York time' : '') + ' · ' + esc(cat(b.c).name === 'Other' ? (addCats.find(c => c.id === b.c) || {}).name || 'Other' : cat(b.c).name)); }).join('')}
       <label class="switch"><span>Use it for tomorrow<br><span class="note">Only adds blocks where tomorrow is still free</span></span><input type="checkbox" id="pr-tmr"></label></div>` : ''}
@@ -1331,8 +1338,10 @@ function openProposal(p) {
       sheetRoot.innerHTML = '';
       change(ids, () => {
         S.profile.about = sum; S.profile.roles = (p.roles || []).slice(0, 6); S.profile.onboardedAt = now; delete S.profile.onboardingLater;
-        S.projects ||= C.emptyDoc('projects');
-        projects.forEach((x, i) => { if (!on('p' + i)) return; upsertProject({ id: 'p-' + newId(), name: String(x.name).slice(0, 60), goal: String(x.goal || '').slice(0, 200), focus: !!x.focus, weeklyMin: Math.round((+x.weeklyHours || 0) * 60), cats: [catIdFor(x.category, keepCats)], nextStep: String(x.nextStep || '').slice(0, 120), status: 'active', createdAt: now }); });
+        S.projects ||= C.emptyDoc('projects'); S.projects.goals ||= [];
+        const gid = {};
+        goalsP.forEach((g, i) => { if (!on('g' + i)) return; const old = S.projects.goals.find(z => z.name.trim().toLowerCase() === g.name.trim().toLowerCase()); if (old) { old.why = g.why || old.why; gid[g.name.toLowerCase()] = old.id; } else { const ng = { id: 'g-' + newId(), name: String(g.name).slice(0, 100), why: String(g.why || '').slice(0, 200), createdAt: now }; S.projects.goals.push(ng); gid[g.name.toLowerCase()] = ng.id; } });
+        projects.forEach((x, i) => { if (!on('p' + i)) return; upsertProject({ goalId: gid[String(x.goal || '').toLowerCase()], tasks: (x.tasks || []).slice(0, 10).map(t => ({ id: 't-' + newId(), t: String(t.name).slice(0, 120), dur: Math.max(15, Math.min(240, C.snap(+t.minutes || 60))) })), id: 'p-' + newId(), name: String(x.name).slice(0, 60), goal: gid[String(x.goal || '').toLowerCase()] ? '' : String(x.goal || '').slice(0, 200), focus: !!x.focus, weeklyMin: Math.round((+x.weeklyHours || 0) * 60), cats: [catIdFor(x.category, keepCats)], nextStep: String(x.nextStep || '').slice(0, 120), status: 'active', createdAt: now }); });
         S.settings.cats = cats().concat(keepCats);
         if (keepBlocks.length) { S.settings.templates ||= []; const tpl = { id: 'tpl-' + newId(), name: 'My day', blocks: keepBlocks }; S.settings.templates.push(tpl); if (tmr) applyTemplate(tk, tpl, true); }
       }, 'Saved. Meridian is set up around you.');
@@ -1361,6 +1370,251 @@ function openOnboardingForm(why) {
         for (const n of all) upsertProject({ id: 'p-' + newId(), name: n.slice(0, 60), goal: '', focus: focus.includes(n.toLowerCase()), weeklyMin: 0, cats: [C.guessCat(n, cats()) || (cats()[0] || {}).id], nextStep: '', status: 'active', createdAt: now });
       }, 'Saved');
     });
+  });
+}
+
+/* ---------- Life: the bird's-eye view and the map (goals → projects → tasks) ---------- */
+const projItems = () => (S.projects && S.projects.items) || [];
+const goalItems = () => (S.projects && S.projects.goals) || [];
+function seasonStart() { const ds = projItems().map(p => (p.createdAt || '').slice(0, 10)).filter(Boolean).sort(); return ds[0] || todayKey(); }
+// Total confirmed minutes per project since the season started. Only grows.
+function projHours() {
+  const n = now(), from = seasonStart(), to = todayKey(), out = {};
+  for (const p of projItems()) out[p.id] = C.projectMinutes(S.days, p, from, to, TZ, n);
+  return out;
+}
+function lifeGroups() {
+  const goals = goalItems().slice(), byGoal = goals.map(g => ({ goal: g, projects: projItems().filter(p => p.goalId === g.id) }));
+  const loose = projItems().filter(p => !p.goalId || !goals.some(g => g.id === p.goalId));
+  if (loose.length) byGoal.push({ goal: null, projects: loose });
+  return byGoal;
+}
+function renderLife() {
+  const card = $('life-card'), list = $('life-list');
+  if (!S.settings) return;
+  const groups = lifeGroups(), mins = projHours();
+  if (!projItems().length && !goalItems().length) {
+    card.innerHTML = `<div class="card-h"><h2 id="life-h">Your life, from above</h2></div>
+      <p class="finding">Nothing here yet. Meridian builds this map with you: your goals, the projects that move them, and small tasks you can pick from each day.</p>
+      <div class="row-actions"><button type="button" class="btn-primary" data-life="onboard">${S.profile && S.profile.onboarding ? 'Continue getting to know you' : 'Let Meridian get to know you'}</button><button type="button" class="btn-ghost" data-life="add-goal">Add a goal yourself</button></div>`;
+    list.innerHTML = ''; return;
+  }
+  const totalH = Object.values(mins).reduce((a, b) => a + b, 0), done = projItems().reduce((a, p) => a + C.tasksDone(p), 0);
+  card.innerHTML = `<div class="card-h"><h2 id="life-h">Your life, from above</h2><span class="aside num">Since ${shortDate(seasonStart())} · ${fmtD(totalH)} · ${done} task${done === 1 ? '' : 's'} done</span></div>${lifeSVG(groups, mins)}
+    <p class="note" style="margin:8px 0 0">Bigger circles mean more confirmed time. Tap a project to open it.</p>`;
+  list.innerHTML = groups.map(gr => `<section class="card goal-card"><div class="card-h"><h2>${gr.goal ? esc(gr.goal.name) : 'Other projects'}</h2>${gr.goal ? `<button type="button" class="btn-text" data-life="edit-goal" data-id="${gr.goal.id}" style="margin-left:auto">Edit</button>` : ''}</div>
+      ${gr.goal && gr.goal.why ? `<p class="goal-why">${esc(gr.goal.why)}</p>` : ''}
+      ${gr.projects.map(p => projBlock(p, mins[p.id] || 0)).join('') || '<p class="note">No projects for this goal yet.</p>'}
+      <div class="row-actions"><button type="button" class="btn-text" data-life="add-proj" data-goal="${gr.goal ? gr.goal.id : ''}">+ Project</button></div></section>`).join('') +
+    `<div class="row-actions"><button type="button" class="btn-ghost" data-life="add-goal">+ Goal</button><button type="button" class="btn-ghost" data-life="plan">Plan my day</button></div>`;
+}
+function projBlock(p, m) {
+  const open = (p.tasks || []).filter(t => !t.done), dn = C.tasksDone(p);
+  return `<div class="proj"><div class="proj-h"><span class="dot" style="background:${cat(p.cats && p.cats[0]).color}"></span><span class="name">${esc(p.name)}${p.focus ? ' <span class="note">· focus</span>' : ''}${p.status === 'paused' ? ' <span class="note">· paused</span>' : ''}</span><span class="meta">${fmtD(m)}${dn ? ' · ' + dn + ' done' : ''}</span><button type="button" class="btn-text" data-life="open" data-id="${p.id}">Open</button></div>
+    ${p.goal ? `<div class="note">${esc(p.goal)}</div>` : ''}
+    ${open.slice(0, 4).map(t => `<label class="task"><input type="checkbox" data-tdone="${p.id}:${t.id}"><span class="tt">${esc(t.t)}</span><span class="dur">${fmtD(t.dur || 60)}</span></label>`).join('')}
+    ${open.length > 4 ? `<button type="button" class="btn-text" data-life="open" data-id="${p.id}" style="justify-self:start">${open.length - 4} more</button>` : ''}
+    ${!open.length ? '<p class="note">No open tasks. Open the project to add some, or let Meridian suggest the next ones.</p>' : ''}</div>`;
+}
+// You in the middle, goals around you, each goal's projects around it. Calm, static, no physics.
+function lifeSVG(groups, mins) {
+  const phone = mqPhone.matches, W = phone ? 400 : 800, H = phone ? 640 : 440, cx = W / 2, cy = H / 2, n = groups.length || 1;
+  const rx = phone ? 105 : 220, ry = phone ? 175 : 110, R2 = phone ? 95 : 115, fs = phone ? 15 : 13;
+  const a0 = n === 2 ? (phone ? -Math.PI / 2 : Math.PI) : -Math.PI / 2;
+  let edges = '', nodes = '';
+  const short = (s, k) => { s = String(s || ''); return s.length > k ? s.slice(0, k - 1) + '…' : s; };
+  const clampX = x => Math.max(56, Math.min(W - 56, x)), clampY = y => Math.max(36, Math.min(H - 40, y));
+  groups.forEach((gr, i) => {
+    const a = a0 + i * 2 * Math.PI / n, gx = n === 1 ? cx : cx + rx * Math.cos(a), gy = n === 1 ? cy - ry * 0.55 : cy + ry * Math.sin(a);
+    edges += `<line class="edge goal" x1="${cx}" y1="${cy}" x2="${gx.toFixed(1)}" y2="${gy.toFixed(1)}"/>`;
+    const ps = gr.projects, out = n === 1 ? -Math.PI / 2 : a, spread = Math.min(Math.PI * 1.1, (ps.length - 1) * (phone ? 1.05 : 0.6));
+    ps.forEach((p, j) => {
+      const b = out + (ps.length > 1 ? (j / (ps.length - 1) - 0.5) * spread : 0);
+      const px = clampX(gx + R2 * Math.cos(b)), py = clampY(gy + R2 * Math.sin(b));
+      const m = mins[p.id] || 0, r = Math.min(phone ? 22 : 30, 8 + Math.sqrt(m / 60) * 4), col = cat(p.cats && p.cats[0]).color, dn = C.tasksDone(p);
+      edges += `<line class="edge" x1="${gx.toFixed(1)}" y1="${gy.toFixed(1)}" x2="${px.toFixed(1)}" y2="${py.toFixed(1)}"/>`;
+      const below = py >= gy;
+      nodes += `<g class="node" tabindex="0" role="button" data-life="open" data-id="${p.id}" aria-label="${esc(p.name)}: ${fmtD(m)} confirmed, ${dn} tasks done">
+        <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" opacity="${p.status === 'paused' ? 0.35 : 0.9}"/>
+        ${p.focus ? `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${(r + 4).toFixed(1)}" fill="none" stroke="var(--ivory)" stroke-width="1"/>` : ''}
+        <circle class="hit" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${Math.max(r + 6, 22).toFixed(1)}"/>
+        <text x="${px.toFixed(1)}" y="${(below ? py + r + 17 : py - r - 22).toFixed(1)}" text-anchor="middle" style="font-size:${fs}px">${esc(short(p.name, phone ? 14 : 20))}</text>
+        <text class="sub" x="${px.toFixed(1)}" y="${(below ? py + r + 31 : py - r - 8).toFixed(1)}" text-anchor="middle">${m ? fmtD(m) : 'new'}${dn ? ' · ' + dn + ' done' : ''}</text></g>`;
+    });
+    const above = gy < cy || n === 1;
+    nodes += `<g${gr.goal ? ` class="node" tabindex="0" role="button" data-life="edit-goal" data-id="${gr.goal.id}"` : ''}><circle cx="${gx.toFixed(1)}" cy="${gy.toFixed(1)}" r="7" fill="var(--surface)" stroke="var(--ivory)" stroke-width="1.5"/>
+      <text x="${gx.toFixed(1)}" y="${(gy + (above ? 24 : -14)).toFixed(1)}" text-anchor="middle" style="font-weight:600;font-size:${fs}px;paint-order:stroke;stroke:var(--surface);stroke-width:4px">${esc(short(gr.goal ? gr.goal.name : 'Other projects', phone ? 22 : 28))}</text></g>`;
+  });
+  const me = S.profile && S.profile.roles && S.profile.roles.length ? S.profile.roles.slice(0, 2).join(' · ') : 'You';
+  nodes += `<circle cx="${cx}" cy="${cy}" r="14" fill="var(--ivory)"/><text x="${cx}" y="${cy + 32}" text-anchor="middle" style="font-weight:600;font-size:${fs}px;paint-order:stroke;stroke:var(--surface);stroke-width:4px">${esc(short(me, 30))}</text>`;
+  return `<svg class="life-graph" viewBox="0 0 ${W} ${H}" role="img" aria-label="Your goals and projects">${edges}${nodes}</svg>`;
+}
+function toggleTaskDone(pid, tid, isDone) {
+  change(['projects'], () => {
+    const p = projItems().find(x => x.id === pid), t = p && (p.tasks || []).find(x => x.id === tid); if (!t) return;
+    t.done = isDone; if (isDone) t.doneAt = new Date().toISOString(); else delete t.doneAt;
+  }, isDone ? 'Done' : null);
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('#sheet-root')) return;
+  const el = e.target.closest('[data-life]'); if (!el) return;
+  const a = el.dataset.life, id = el.dataset.id;
+  if (a === 'onboard') openOnboarding();
+  if (a === 'open') openProject(id);
+  if (a === 'add-proj') openProject(null, el.dataset.goal || null);
+  if (a === 'add-goal') openGoal(null);
+  if (a === 'edit-goal') openGoal(id);
+  if (a === 'plan') openPlanDay(todayKey());
+});
+document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('.life-graph [data-life]')) { e.preventDefault(); e.target.closest('[data-life]').dispatchEvent(new MouseEvent('click', { bubbles: true })); } });
+document.addEventListener('change', e => { const c = e.target.closest && e.target.closest('[data-tdone]'); if (!c || e.target.closest('#sheet-root')) return; const [pid, tid] = c.dataset.tdone.split(':'); toggleTaskDone(pid, tid, c.checked); });
+
+function openGoal(id) {
+  S.projects ||= C.emptyDoc('projects');
+  const g = id ? goalItems().find(x => x.id === id) : null;
+  openSheet(`<div><h3>${g ? 'Goal' : 'New goal'}</h3><div class="sub">An outcome for the next 12 weeks. Three at most keeps it real.</div></div>
+    <div class="field"><label for="g-name">Goal</label><input id="g-name" type="text" value="${esc(g ? g.name : '')}" placeholder="e.g. Launch course module one"></div>
+    <div class="field"><label for="g-why">Why it matters (optional)</label><input id="g-why" type="text" value="${esc(g ? g.why || '' : '')}"></div>
+    <div class="sheet-foot">${g ? '<button type="button" class="btn-text danger" data-x="del">Remove goal</button>' : ''}<span class="grow"></span><button type="button" class="btn-text" data-x="cancel">Cancel</button><button type="button" class="btn-primary" data-x="save">Save</button></div>`, sh => {
+    sh.addEventListener('click', e => {
+      const x = e.target.closest('[data-x]')?.dataset.x;
+      if (x === 'cancel') closeSheet();
+      if (x === 'del') { sheetRoot.innerHTML = ''; change(['projects'], () => { S.projects.goals = goalItems().filter(z => z.id !== id); projItems().forEach(p => { if (p.goalId === id) delete p.goalId; }); }, 'Goal removed. Its projects are kept.'); }
+      if (x === 'save') {
+        const name = sh.querySelector('#g-name').value.trim().slice(0, 100); if (!name) return;
+        const why = sh.querySelector('#g-why').value.trim().slice(0, 200);
+        sheetRoot.innerHTML = '';
+        change(['projects'], () => { if (g) { g.name = name; g.why = why; } else S.projects.goals.push({ id: 'g-' + newId(), name, why, createdAt: new Date().toISOString() }); }, 'Saved');
+      }
+    });
+  });
+}
+function openProject(id, goalId) {
+  S.projects ||= C.emptyDoc('projects');
+  const orig = id ? projItems().find(x => x.id === id) : null;
+  const p = orig ? clone(orig) : { id: 'p-' + newId(), name: '', goal: '', goalId: goalId || undefined, focus: false, weeklyMin: 0, cats: [(cats()[0] || {}).id], nextStep: '', status: 'active', createdAt: new Date().toISOString(), tasks: [] };
+  p.tasks ||= [];
+  let sugg = null, busy = false;
+  const draw = sh => {
+    sh.querySelector('#pj-tasks').innerHTML = p.tasks.map((t, i) => `<div class="task${t.done ? ' done' : ''}"><input type="checkbox" data-ti="${i}"${t.done ? ' checked' : ''} aria-label="Done: ${esc(t.t)}"><span class="tt">${esc(t.t)}</span><span class="dur">${fmtD(t.dur || 60)}</span><button type="button" class="icon-btn" data-tdel="${i}" aria-label="Remove ${esc(t.t)}" style="width:32px;height:32px"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>`).join('') || '<p class="note">No tasks yet.</p>';
+    sh.querySelector('#pj-sugg').innerHTML = sugg ? (sugg.length ? sugg.map((t, i) => `<label class="pick"><input type="checkbox" data-si="${i}" checked><span><div class="t">${esc(t.name)}</div><div class="s">${fmtD(t.dur)}</div></span></label>`).join('') + '<button type="button" class="btn-ghost" data-x="sugg-add" style="justify-self:start">Add ticked</button>' : '<p class="note">No new suggestions right now.</p>') : '';
+  };
+  const goalOpts = `<option value="">No goal</option>` + goalItems().map(g => `<option value="${g.id}"${p.goalId === g.id ? ' selected' : ''}>${esc(g.name)}</option>`).join('');
+  openSheet(`<div><h3>${orig ? 'Project' : 'New project'}</h3></div>
+    <div class="field"><label for="pj-name">Name</label><input id="pj-name" type="text" value="${esc(p.name)}" placeholder="e.g. Course"></div>
+    <div class="two"><div class="field"><label for="pj-goal">Serves goal</label><select id="pj-goal">${goalOpts}</select></div>
+      <div class="field"><label for="pj-cat">Category</label><select id="pj-cat">${cats().map(c => `<option value="${c.id}"${(p.cats || [])[0] === c.id ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div></div>
+    <div class="field"><label for="pj-what">What it's for (optional)</label><input id="pj-what" type="text" value="${esc(p.goal || '')}"></div>
+    <div class="two"><div class="field"><label for="pj-week">Hours a week you intend</label><select id="pj-week">${[0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30].map(h => `<option value="${h * 60}"${(p.weeklyMin || 0) === h * 60 ? ' selected' : ''}>${h ? h + 'h' : 'Not set'}</option>`).join('')}</select></div>
+      <div class="field"><span class="lab">&nbsp;</span><label class="switch"><span>Focus this season</span><input type="checkbox" id="pj-focus"${p.focus ? ' checked' : ''}></label></div></div>
+    <div class="field"><span class="lab">Tasks</span><div id="pj-tasks"></div>
+      <form class="qa" id="pj-add" autocomplete="off" style="margin:0"><input id="pj-add-in" type="text" placeholder="Add a task, e.g. Outline lesson one 45m" aria-label="Add a task"><button class="btn-ghost" type="submit">Add</button></form>
+      <button type="button" class="btn-text" data-x="sugg" style="justify-self:start">Suggest next tasks</button><div id="pj-sugg"></div></div>
+    <div class="err" id="pj-err" hidden></div>
+    <div class="sheet-foot">${orig ? `<button type="button" class="btn-text" data-x="pause">${p.status === 'paused' ? 'Resume' : 'Pause'}</button><button type="button" class="btn-text danger" data-x="del">Delete</button>` : ''}<span class="grow"></span><button type="button" class="btn-text" data-x="cancel">Cancel</button><button type="button" class="btn-primary" data-x="save">Save</button></div>`, sh => {
+    draw(sh);
+    const readForm = () => {
+      p.name = sh.querySelector('#pj-name').value.trim().slice(0, 60); p.goal = sh.querySelector('#pj-what').value.trim().slice(0, 200);
+      const g = sh.querySelector('#pj-goal').value; if (g) p.goalId = g; else delete p.goalId;
+      p.cats = [sh.querySelector('#pj-cat').value]; p.weeklyMin = +sh.querySelector('#pj-week').value; p.focus = sh.querySelector('#pj-focus').checked;
+    };
+    sh.querySelector('#pj-add').addEventListener('submit', e => { e.preventDefault(); const inp = sh.querySelector('#pj-add-in'), v = inp.value.trim(); if (!v) return; const it = parseItem(v); p.tasks.push({ id: 't-' + newId(), t: it.t.slice(0, 120), dur: it.dur }); inp.value = ''; draw(sh); inp.focus(); });
+    sh.addEventListener('change', e => { const i = e.target.dataset.ti; if (i != null) { const t = p.tasks[+i]; t.done = e.target.checked; if (t.done) t.doneAt = new Date().toISOString(); else delete t.doneAt; draw(sh); } });
+    sh.addEventListener('click', async e => {
+      const td = e.target.closest('[data-tdel]'); if (td) { p.tasks.splice(+td.dataset.tdel, 1); draw(sh); return; }
+      const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return;
+      const err = m => { const el = sh.querySelector('#pj-err'); el.hidden = !m; el.textContent = m || ''; };
+      if (x === 'cancel') closeSheet();
+      if (x === 'sugg') {
+        readForm(); if (!p.name) return err('Give the project a name first.');
+        if (busy) return; busy = true; const b = e.target.closest('[data-x]'); b.textContent = 'Thinking…';
+        const a = await aiCall('POST', { purpose: 'project-tasks', about: (S.profile && S.profile.about) || '', project: { name: p.name, goal: p.goal || (goalItems().find(g => g.id === p.goalId) || {}).name || '', done: p.tasks.filter(t => t.done).map(t => t.t), open: p.tasks.filter(t => !t.done).map(t => t.t) } });
+        busy = false; if (!sh.isConnected) return; b.textContent = 'Suggest next tasks';
+        if (a.ok && a.data) { sugg = (a.data.tasks || []).slice(0, 6).map(t => ({ name: String(t.name).slice(0, 120), dur: Math.max(15, Math.min(240, C.snap(+t.minutes || 60))) })); err(''); draw(sh); }
+        else err(AI_WHY[a.reason] || AI_WHY.error);
+      }
+      if (x === 'sugg-add') { (sugg || []).forEach((t, i) => { const box = sh.querySelector(`[data-si="${i}"]`); if (box && box.checked) p.tasks.push({ id: 't-' + newId(), t: t.name, dur: t.dur }); }); sugg = null; draw(sh); }
+      if (x === 'pause') { readForm(); p.status = p.status === 'paused' ? 'active' : 'paused'; sheetRoot.innerHTML = ''; change(['projects'], () => { Object.assign(orig, p); }, p.status === 'paused' ? 'Paused. Nothing is lost.' : 'Resumed'); }
+      if (x === 'del') { sheetRoot.innerHTML = ''; change(['projects'], () => { S.projects.items = projItems().filter(z => z.id !== p.id); }, 'Deleted ' + (orig.name || 'project')); }
+      if (x === 'save') {
+        readForm(); if (!p.name) return err('Give the project a name.');
+        sheetRoot.innerHTML = '';
+        change(['projects'], () => { if (orig) { for (const k of Object.keys(orig)) delete orig[k]; Object.assign(orig, p); } else S.projects.items.push(p); }, 'Saved');
+      }
+    });
+  });
+}
+
+/* ---------- Plan my day: pick from your map, Meridian places it in your free time ---------- */
+function planGaps(k) {
+  const n = now(), dayFrom = 600, from = k === n.key ? Math.max(dayFrom, Math.ceil((n.min + 5) / 15) * 15) : dayFrom;
+  return from < 1380 ? C.freeGaps(S.days, k, TZ, n, from, 1380, 15) : [];
+}
+function planCandidates(k) {
+  const goals = goalItems();
+  const tasks = C.openTasks(S.projects).map(t => ({ ref: 't:' + t.projectId + ':' + t.id, name: t.t, project: t.project, goal: (goals.find(g => g.id === t.goalId) || {}).name || '', minutes: t.dur || 60, focus: t.focus, c: t.cats[0], task: { p: t.projectId, id: t.id } }));
+  const inbox = (S.inbox.items || []).filter(i => !i.done).map(i => ({ ref: 'i:' + i.id, name: i.t, project: '', goal: '', minutes: i.dur || 60, focus: false, due: !!(i.due && i.due <= k), c: i.c, inbox: i.id }));
+  return inbox.filter(i => i.due).concat(tasks, inbox.filter(i => !i.due));
+}
+// Without AI: due inbox items, then the next task of each focus project, then more, up to ~70% of free time.
+function localPicks(cands, freeMin) {
+  const picks = [], seen = new Set(); let used = 0; const cap = freeMin * 0.7;
+  const take = c => { if (seen.has(c.ref) || used + c.minutes > cap) return; picks.push(c.ref); seen.add(c.ref); used += c.minutes; };
+  cands.filter(c => c.due).forEach(take);
+  const firstPer = {}; cands.filter(c => c.task && c.focus).forEach(c => { if (!firstPer[c.task.p]) { firstPer[c.task.p] = 1; take(c); } });
+  return picks;
+}
+function openPlanDay(k) {
+  const gaps = planGaps(k), freeMin = gaps.reduce((a, g) => a + g.e - g.s, 0), cands = planCandidates(k);
+  const order = cands.map(c => c.ref), ticked = new Set(), why = {};
+  let note = '', state = 'loading';
+  const hmTxt = m => pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60);
+  const placement = () => { const list = order.filter(r => ticked.has(r)).map(r => { const c = cands.find(x => x.ref === r); return { id: r, dur: c.minutes }; }); return C.placeTasks(gaps, list, 10); };
+  const draw = sh => {
+    const pl = placement(), at = Object.fromEntries(pl.placed.map(p => [p.id, p]));
+    const row = c => `<label class="plan-row"><input type="checkbox" data-pr="${esc(c.ref)}"${ticked.has(c.ref) ? ' checked' : ''}><span><div class="t">${esc(c.name)}</div><div class="s note">${esc(c.project || (c.inbox ? 'Inbox' : ''))}${c.goal ? ' → ' + esc(c.goal) : ''} · ${fmtD(c.minutes)}${why[c.ref] ? '<br>' + esc(why[c.ref]) : ''}</div></span><span class="when${ticked.has(c.ref) && !at[c.ref] ? ' miss' : ''}">${ticked.has(c.ref) ? (at[c.ref] ? fmtR(at[c.ref].s, at[c.ref].e) : 'No room') : ''}</span></label>`;
+    const sug = order.filter(r => why[r] || (state === 'local' && ticked.has(r) && !Object.keys(why).length)).map(r => cands.find(c => c.ref === r)).filter(Boolean);
+    const rest = cands.filter(c => !sug.includes(c));
+    sh.querySelector('#pd-body').innerHTML = (state === 'loading' ? '<p class="note">Meridian is looking at your map…</p>' : '') +
+      (note ? `<p class="finding" style="margin:0">${esc(note)}</p>` : '') +
+      (sug.length ? `<div class="field"><span class="lab">Suggested for ${relLabel(k) ? relLabel(k).toLowerCase() : shortDate(k)}</span>${sug.map(row).join('')}</div>` : '') +
+      (rest.length ? `<div class="field"><span class="lab">${sug.length ? 'More from your map' : 'From your map and inbox'}</span>${rest.map(row).join('')}</div>` : '') +
+      (!cands.length ? '<p class="note">Your map has no open tasks yet. Add some in Life, or let Meridian get to know you.</p>' : '');
+    const n = pl.placed.length; sh.querySelector('[data-x="save"]').textContent = n ? 'Add ' + n + ' to the dial' : 'Add to the dial';
+    sh.querySelector('[data-x="save"]').disabled = !n;
+  };
+  openSheet(`<div><h3>Plan ${relLabel(k) ? relLabel(k).toLowerCase() : shortDate(k)}</h3><div class="sub num">${freeMin ? fmtD(freeMin) + ' free' + (gaps.length ? ' · ' + gaps.slice(0, 3).map(g => fmtR(g.s, g.e)).join(', ') + (gaps.length > 3 ? '…' : '') : '') : 'No free time left between 10 am and 11 pm'}</div></div>
+    <div id="pd-body"></div>
+    <div class="sheet-foot"><button type="button" class="btn-text" data-x="cancel">Cancel</button><span class="grow"></span><button type="button" class="btn-primary" data-x="save">Add to the dial</button></div>`, sh => {
+    draw(sh);
+    sh.addEventListener('change', e => { const r = e.target.dataset.pr; if (r == null) return; if (e.target.checked) ticked.add(r); else ticked.delete(r); draw(sh); });
+    sh.addEventListener('click', e => {
+      const x = e.target.closest('[data-x]')?.dataset.x;
+      if (x === 'cancel') closeSheet();
+      if (x !== 'save') return;
+      const pl = placement(); if (!pl.placed.length) return;
+      const ids = ['d-' + k]; if (pl.placed.some(p => p.id.startsWith('i:'))) ids.push('inbox');
+      sheetRoot.innerHTML = '';
+      change(ids, () => {
+        for (const p of pl.placed) {
+          const c = cands.find(z => z.ref === p.id); if (!c || C.clash(occ(k, 'plan'), p.s, p.e)) continue;
+          const blk = { id: newId(), s: p.s, e: p.e, c: c.c || (cats()[0] || {}).id, t: c.name.slice(0, 60) };
+          if (c.task) blk.task = c.task;
+          ensureDay(k).plan.push(blk); logIt(k, 'created', blk, { from: c.task ? 'map' : 'inbox' });
+          if (c.inbox) S.inbox.items = S.inbox.items.filter(i => i.id !== c.inbox);
+        }
+      }, pl.placed.length + ' added' + (pl.unplaced.length ? ' · ' + pl.unplaced.length + ' didn’t fit' : ''));
+      S.sel = k; S.view = 'day'; render();
+    });
+  });
+  // Ask the quick AI (Gemini) to pick; without it, a simple local pick. Either way, you tick.
+  const applyPicks = (refs, src) => { refs.filter(r => order.includes(r)).forEach(r => ticked.add(r)); const front = refs.filter(r => order.includes(r)); order.splice(0, order.length, ...front, ...order.filter(r => !front.includes(r))); state = src; };
+  if (!cands.length || !freeMin) { state = 'local'; const sh = sheetRoot.querySelector('.sheet'); sh && draw(sh); return; }
+  const tr = S.settings.trader || {}, yb = S.days[addDays(k, -1)] && S.days[addDays(k, -1)].review && S.days[addDays(k, -1)].review.better;
+  aiCall('POST', { purpose: 'plan-day', plan: { date: longDate(k), better: yb || '', trader: !!tr.on, gaps: gaps.map(g => hmTxt(g.s) + '–' + hmTxt(g.e)), freeMin, planned: vis(k, 'plan').filter(b => !b.closed).map(b => nameOf(b) + ' ' + fmtR(b.s, b.e)), goals: goalItems().map(g => g.name), candidates: cands.slice(0, 60).map(c => ({ ref: c.ref, name: c.name, project: c.project, goal: c.goal, minutes: c.minutes, focus: c.focus, due: c.due })) } }).then(a => {
+    if (a.ok && a.data && Array.isArray(a.data.picks)) { a.data.picks.forEach(p => { if (p && p.ref) why[p.ref] = String(p.why || '').slice(0, 160); }); note = String(a.data.note || '').slice(0, 200); applyPicks(a.data.picks.map(p => p.ref), 'ai'); }
+    else applyPicks(localPicks(cands, freeMin), 'local');
+    const sh = sheetRoot.querySelector('.sheet'); if (sh && sh.querySelector('#pd-body')) draw(sh);
   });
 }
 
@@ -1572,6 +1826,7 @@ document.addEventListener('click', e => {
   if (act === 'awake') { stopTimer(); setTimeout(() => maybeGlance(true), 350); }
   if (act === 'shutdown') openShutdown(0);
   if (act === 'checkins') openCheckins();
+  if (act === 'plan-day') openPlanDay(S.sel);
   if (act === 'add-block') addBlockSheet();
   if (act === 'save-tpl') openSaveTemplate();
   if (act === 'month-prev' || act === 'month-next') { const [y, m] = dateParts(S.monthAnchor || S.sel); const d = new Date(Date.UTC(y, m - 1 + (act === 'month-next' ? 1 : -1), 1)); S.monthAnchor = C.keyFromParts(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); render(); }
@@ -1608,6 +1863,8 @@ window.addEventListener('hashchange', handleHash);
 
 /* ---------- top bar ---------- */
 $('nav-day').onclick = () => { S.view = 'day'; S.reviewRange = 'week'; render(); };
+$('nav-life').onclick = () => { S.view = 'life'; render(); window.scrollTo({ top: 0 }); };
+$('nav-life-sm').onclick = () => { S.view = S.view === 'life' ? 'day' : 'life'; render(); window.scrollTo({ top: 0 }); };
 $('nav-month').onclick = () => { S.view = 'month'; S.monthAnchor = S.sel; S.reviewRange = 'month'; render(); };
 $('nav-month-sm').onclick = () => { S.view = S.view === 'month' ? 'day' : 'month'; S.monthAnchor = S.sel; S.reviewRange = S.view === 'month' ? 'month' : 'week'; render(); };
 $('shutdown-btn').onclick = () => S.settings && openShutdown(0);
@@ -1616,7 +1873,7 @@ $('prev-day').onclick = () => { S.sel = addDays(S.sel, -1); S.selected = null; r
 $('next-day').onclick = () => { S.sel = addDays(S.sel, 1); S.selected = null; render(); };
 $('go-today').onclick = () => { S.sel = todayKey(); render(); };
 const mq = mqPhone;
-const syncSm = () => { $('nav-month-sm').hidden = !mq.matches; }; syncSm(); mq.addEventListener && mq.addEventListener('change', syncSm);
+const syncSm = () => { $('nav-month-sm').hidden = !mq.matches; $('nav-life-sm').hidden = !mq.matches; }; syncSm(); mq.addEventListener && mq.addEventListener('change', syncSm);
 window.addEventListener('scroll', () => $('top').classList.toggle('scrolled', window.scrollY > 4), { passive: true });
 
 /* ---------- toast ---------- */
@@ -1645,4 +1902,4 @@ setInterval(() => {
 }, 1000);
 
 boot();
-if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, S };
+if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, openPlanDay, S };

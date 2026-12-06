@@ -330,3 +330,30 @@ button.ag-row:hover { background: var(--raised); }
 .focus-row { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); align-items: start; }
 .focus-row:first-of-type { border-top: 0; }
 .focus-row .dot { margin-top: 6px; }
+
+/* life view */
+.life { display: grid; gap: var(--gap); }
+.life-graph { width: 100%; height: auto; display: block; max-height: 70vh; }
+.life-graph .edge { stroke: var(--line); stroke-width: 1.2; }
+.life-graph .edge.goal { stroke: #3a3733; }
+.life-graph text { fill: var(--text); font-size: 13px; font-family: var(--font); }
+.life-graph text.sub { fill: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.life-graph .node { cursor: pointer; }
+.life-graph .node:focus { outline: none; }
+.life-graph .node:focus-visible circle.hit { stroke: var(--ivory); stroke-width: 1.5; }
+.life-graph circle.hit { fill: transparent; }
+.goal-card { display: grid; gap: 4px; }
+.goal-card .goal-why { color: var(--muted); margin: -6px 0 8px; }
+.proj { border-top: 1px solid var(--line); padding: 12px 0; display: grid; gap: 6px; }
+.proj-h { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.proj-h .name { font-weight: 600; flex: 1; min-width: 0; }
+.proj-h .meta { color: var(--faint); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.task { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+.task input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--ivory); flex: none; }
+.task .tt { flex: 1; min-width: 0; }
+.task .dur { color: var(--faint); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.task.done .tt { color: var(--faint); text-decoration: line-through; }
+.plan-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
+.plan-row input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--ivory); }
+.plan-row .when { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-row .when.miss { color: var(--faint); }
