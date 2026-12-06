@@ -1,6 +1,6 @@
 // Meridian service worker: keeps the app usable offline and shows notifications.
-const VERSION = 'meridian-v2.6.0';
-const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/core.js', '/vendor/supabase.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
+const VERSION = 'meridian-v2.7.0';
+const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/core.js', '/lifegraph.js', '/vendor/supabase.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

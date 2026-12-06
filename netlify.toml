@@ -1,5 +1,7 @@
 [build]
   publish = "public"
+  # Saves deploy credits: only build production (main), and only when site files changed. Exit 0 = skip.
+  ignore = "if [ \"$CONTEXT\" != \"production\" ]; then exit 0; fi; git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- public netlify netlify.toml package.json package-lock.json"
   functions = "netlify/functions"
 
 [functions]

@@ -418,3 +418,142 @@ export function placeTasks(gaps, tasks, breather = 0) {
   }
   return { placed, unplaced };
 }
+
+/* ---------- sub-projects ---------- */
+// One level deep: a sub-project has parentId pointing to a top-level project and serves that project's goal.
+export function parentOf(p, items) {
+  if (!p || !p.parentId || p.parentId === p.id) return null;
+  const par = (items || []).find(x => x.id === p.parentId);
+  return par && !par.parentId ? par : null;
+}
+export function goalIdOf(p, items) { const par = parentOf(p, items); return par ? par.goalId : p.goalId; }
+export function childrenOf(id, items) { return (items || []).filter(x => x.parentId === id && x.id !== id); }
+// Keeps the tree tidy after any edit: no cycles, no grandchildren, children follow their parent's goal.
+export function normalizeTree(projects) {
+  const items = (projects && projects.items) || [];
+  for (const p of items) {
+    if (!p.parentId) continue;
+    const par = parentOf(p, items);
+    if (!par) { delete p.parentId; continue; }
+    if (par.goalId) p.goalId = par.goalId; else delete p.goalId;
+  }
+  return projects;
+}
+
+/* ---------- restructure the whole map with AI ---------- */
+// Claude's answer → separate changes you accept one by one. Nothing here ever deletes anything.
+// map: { goals:[{id,name,why}], items:[...] }, refs: { g1: goalId, p1: projectId }, d: the AI answer.
+export function restructureChanges(map, refs, d) {
+  const goals = map.goals || [], items = map.items || [], out = [];
+  const low = s => String(s || '').trim().toLowerCase(), cut = (s, n) => String(s || '').trim().slice(0, n);
+  const byRefG = r => goals.find(g => g.id === refs[r]), byRefP = r => items.find(p => p.id === refs[r]);
+  const seenG = new Set();
+  for (const g of (d.goals || []).slice(0, 4)) {
+    const name = cut(g.name, 100), why = cut(g.why, 200); if (!name) continue;
+    const old = byRefG(g.ref) || goals.find(x => low(x.name) === low(name));
+    if (old) { if (seenG.has(old.id)) continue; seenG.add(old.id); if (old.name !== name || (why && why !== (old.why || ''))) out.push({ kind: 'goal-edit', id: old.id, name, why: why || old.why || '', was: old.name }); }
+    else out.push({ kind: 'goal-add', name, why });
+  }
+  const seenP = new Set(), gid = n => { const e = out.find(c => c.kind === 'goal-edit' && low(c.name) === low(n)); return e ? e.id : (goals.find(g => low(g.name) === low(n)) || {}).id; };
+  for (const x of (d.projects || []).slice(0, 16)) {
+    const name = cut(x.name, 60); if (!name) continue;
+    const old = byRefP(x.ref) || items.find(p => low(p.name) === low(name));
+    const goal = cut(x.goal, 100), parent = cut(x.parent, 60);
+    const tasks = (x.newTasks || []).slice(0, 6).map(t => ({ t: cut(t.name, 120), dur: Math.max(15, Math.min(240, snap(+t.minutes || 60))) })).filter(t => t.t);
+    if (!old) { out.push({ kind: 'proj-add', name, goal, parent: low(parent) === low(name) ? '' : parent, tasks }); continue; }
+    if (seenP.has(old.id)) continue; seenP.add(old.id);
+    if (old.name !== name) out.push({ kind: 'proj-rename', id: old.id, name, was: old.name });
+    const curGoal = (goals.find(g => g.id === goalIdOf(old, items)) || {}).name || '';
+    const curPar = (parentOf(old, items) || {}).name || '';
+    if (low(parent) !== low(curPar) && low(parent) !== low(name) && low(parent) !== low(old.name)) out.push({ kind: 'proj-parent', id: old.id, name, parent, goal: parent ? '' : goal, was: curPar });
+    else if (!parent && goal && (!gid(goal) || gid(goal) !== goalIdOf(old, items)) && low(goal) !== low(curGoal)) out.push({ kind: 'proj-goal', id: old.id, name, goal, was: curGoal });
+    if (tasks.length) {
+      const have = new Set((old.tasks || []).map(t => low(t.t)));
+      const fresh = tasks.filter(t => !have.has(low(t.t)));
+      if (fresh.length) out.push({ kind: 'proj-tasks', id: old.id, name, tasks: fresh });
+    }
+  }
+  return out;
+}
+// Applies the changes you kept. Names are resolved after renames and additions, so links follow what you accepted.
+export function applyRestructure(map, keep, mkId, nowIso) {
+  map.goals ||= []; map.items ||= [];
+  const low = s => String(s || '').trim().toLowerCase();
+  const goalNamed = n => n && map.goals.find(g => low(g.name) === low(n));
+  const projNamed = n => n && map.items.find(p => low(p.name) === low(n));
+  const by = k => keep.filter(c => c.kind === k);
+  for (const c of by('goal-edit')) { const g = map.goals.find(x => x.id === c.id); if (g) { g.name = c.name; g.why = c.why; } }
+  for (const c of by('goal-add')) if (!goalNamed(c.name)) map.goals.push({ id: 'g-' + mkId(), name: c.name, why: c.why || '', createdAt: nowIso });
+  for (const c of by('proj-rename')) { const p = map.items.find(x => x.id === c.id); if (p && !projNamed(c.name)) p.name = c.name; }
+  for (const c of by('proj-add')) {
+    if (projNamed(c.name)) continue;
+    const g = goalNamed(c.goal);
+    map.items.push({ id: 'p-' + mkId(), name: c.name, goal: '', ...(g ? { goalId: g.id } : {}), focus: false, weeklyMin: 0, cats: c.cats || [], nextStep: '', status: 'active', createdAt: nowIso, tasks: c.tasks.map(t => ({ id: 't-' + mkId(), t: t.t, dur: t.dur })), _par: c.parent });
+  }
+  for (const c of by('proj-goal')) { const p = map.items.find(x => x.id === c.id), g = goalNamed(c.goal); if (p && g) { p.goalId = g.id; delete p.parentId; } }
+  const setParent = (p, name) => {
+    if (!name) { delete p.parentId; return; }
+    const par = projNamed(name);
+    if (!par || par.id === p.id || par.parentId === p.id) return;
+    if (par.parentId) return;
+    // Moving a main project inside another: its own sub-projects move along, so the tree stays one level deep.
+    for (const k of map.items) if (k.parentId === p.id) k.parentId = par.id;
+    p.parentId = par.id;
+  };
+  for (const c of by('proj-parent')) { const p = map.items.find(x => x.id === c.id); if (!p) continue; setParent(p, c.parent); const g = !c.parent && goalNamed(c.goal); if (g) p.goalId = g.id; }
+  for (const p of map.items) if ('_par' in p) { const n = p._par; delete p._par; if (n) setParent(p, n); }
+  for (const c of by('proj-tasks')) { const p = map.items.find(x => x.id === c.id); if (!p) continue; p.tasks ||= []; for (const t of c.tasks) if (!p.tasks.some(z => low(z.t) === low(t.t))) p.tasks.push({ id: 't-' + mkId(), t: t.t, dur: t.dur }); }
+  normalizeTree(map);
+  return map;
+}
+
+/* ---------- the Life graph: a calm force layout ---------- */
+// nodes: {id, x, y, vx, vy, r, charge, fx?, fy?}; links: [{s, t, len}] with node indexes. Mutates in place.
+export function forceTick(nodes, links, alpha, opt = {}) {
+  const decay = opt.decay ?? 0.55, center = opt.center ?? 0.012, sx = opt.sx ?? 1, sy = opt.sy ?? 1, n = nodes.length;
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    for (let j = i + 1; j < n; j++) {
+      const b = nodes[j]; let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+      if (d2 < 0.01) { dx = ((i * 7 + j * 13) % 11 - 5) * 0.1 || 0.3; dy = ((i * 3 + j * 5) % 7 - 3) * 0.1 || 0.2; d2 = dx * dx + dy * dy; }
+      const d = Math.sqrt(d2), f = Math.min(((a.charge + b.charge) / 2) * alpha / d2, 40), ux = dx / d, uy = dy / d;
+      a.vx -= ux * f; a.vy -= uy * f; b.vx += ux * f; b.vy += uy * f;
+      const min = a.r + b.r + 6;
+      if (d < min) { const push = (min - d) / 2 * 0.5; a.x -= ux * push; a.y -= uy * push; b.x += ux * push; b.y += uy * push; }
+    }
+  }
+  for (const l of links) {
+    const a = nodes[l.s], b = nodes[l.t]; if (!a || !b) continue;
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01, k = (d - l.len) / d * 0.25 * alpha * (l.k ?? 1);
+    a.vx += dx * k; a.vy += dy * k; b.vx -= dx * k; b.vy -= dy * k;
+  }
+  for (const a of nodes) {
+    a.vx -= a.x * center * sx * alpha; a.vy -= a.y * center * sy * alpha;
+    if (a.fx != null) { a.x = a.fx; a.y = a.fy; a.vx = a.vy = 0; continue; }
+    a.vx *= decay; a.vy *= decay; a.x += a.vx; a.y += a.vy;
+  }
+  return nodes;
+}
+
+/* ---------- Plan my day chat: check the AI's blocks before they touch the dial ---------- */
+// gaps: free [{s,e}] (minutes, local). blocks: [{ref, start:'HH:MM', end:'HH:MM'}]. minutesOf(ref) → task length or 0 if unknown.
+// Snaps to 15 minutes, keeps blocks inside free time and apart from each other. Returns {placed:[{ref,s,e}], skipped:[ref]}.
+export function fitPlanBlocks(gaps, blocks, minutesOf) {
+  const placed = [], skipped = [], seen = new Set();
+  for (const b of blocks || []) {
+    const ref = String(b && b.ref || ''), len = minutesOf(ref);
+    if (!len || seen.has(ref)) { if (ref) skipped.push(ref); continue; }
+    let s = parseHM(b.start), e = parseHM(b.end);
+    if (s == null) { skipped.push(ref); continue; }
+    s = snap(s); e = e == null ? s + len : snap(e);
+    if (e <= s) e = s + snap(len) || s + 15;
+    if (e - s > 240) e = s + 240;
+    const g = (gaps || []).find(x => s >= x.s && s < x.e);
+    if (!g) { skipped.push(ref); continue; }
+    if (e > g.e) e = g.e;
+    if (e - s < 15 || placed.some(p => s < p.e && e > p.s)) { skipped.push(ref); continue; }
+    placed.push({ ref, s, e }); seen.add(ref);
+  }
+  placed.sort((a, b) => a.s - b.s);
+  return { placed, skipped };
+}
