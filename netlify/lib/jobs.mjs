@@ -1,4 +1,4 @@
-import { cleanTurns, cleanCtx, onboardTurn, onboardProposal, cleanReview, reviewJob, cleanPlan, planJob, cleanProject, projectTasksJob } from './prompts.mjs';
+import { cleanTurns, cleanCtx, onboardTurn, onboardProposal, cleanReview, reviewJob, cleanPlan, planJob, cleanProject, projectTasksJob, cleanRework, reworkJob } from './prompts.mjs';
 
 // Every AI feature: which prompt it uses and which tier (provider + model) runs it.
 export const PURPOSES = {
@@ -11,6 +11,7 @@ export const PURPOSES = {
   onboard: b => { const t = cleanTurns(b.turns); return t && { ...onboardTurn(t, cleanCtx(b.ctx)), tier: 'deep' }; },
   review: b => reviewJob(cleanReview(b)),
   'plan-day': b => planJob(cleanPlan(b)),
+  'project-rework': b => { const r = cleanRework(b); return r.name && r.ask && reworkJob(r); },
   'project-tasks': b => { const p = cleanProject(b); return p.name && projectTasksJob(p); },
   'onboard-propose': b => { const t = cleanTurns(b.turns); return t && { ...onboardProposal(t, cleanCtx(b.ctx)), tier: 'deep' }; }
 };
