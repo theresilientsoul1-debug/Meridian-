@@ -196,4 +196,14 @@ t('fitPlanBlocks: snaps, stays in free time, no overlaps, unknown tasks skipped'
   assert.deepEqual(r.placed, [{ ref: 'a', s: 600, e: 660 }, { ref: 'b', s: 900, e: 945 }, { ref: 'd', s: 1020, e: 1080 }]);
   assert.deepEqual(r.skipped, ['b', 'c', 'x']);
 });
+t('fitWeekPlan: events first, each task once a week, only free time', () => {
+  const g = { '2026-12-07': [{ s: 600, e: 900 }], '2026-12-08': [{ s: 600, e: 900 }] };
+  const len = r => ({ a: 60, b: 45 })[r] || 0;
+  const r = C.fitWeekPlan(g,
+    [{ day: '2026-12-08', ref: 'a', start: '15:00', end: '16:00' }, { day: '2026-12-07', ref: 'a', start: '10:00', end: '11:00' }, { day: '2026-12-08', ref: 'a', start: '12:00', end: '13:00' }, { day: '2026-12-08', ref: 'b', start: '12:30', end: '13:15' }, { day: '2026-12-09', ref: 'b', start: '10:00', end: '11:00' }],
+    [{ day: '2026-12-08', name: 'Dentist', start: '12:00', end: '13:00' }, { day: '2026-12-07', name: 'Too late', start: '20:00', end: '21:00' }], len);
+  assert.deepEqual(r.events, [{ day: '2026-12-08', name: 'Dentist', s: 720, e: 780 }]);
+  assert.deepEqual(r.placed, [{ day: '2026-12-07', ref: 'a', s: 600, e: 660 }]); // a only once; b clashes with the dentist; 12-09 isn't in the week
+  assert.ok(r.skipped.includes('event: Too late') && r.skipped.includes('b'));
+});
 console.log(n + ' tests passed');

@@ -401,7 +401,7 @@ function renderNow() {
   } else {
     h += `<div class="now-title" style="color:var(--muted)">Free time</div><div class="now-meta">${nx ? 'Until ' + fmtT(nx.s) + ' · ' + fmtD(nx.s - n.min) : 'Nothing else planned today'}</div>`;
   }
-  h += `<div class="row-actions" style="margin-top:12px"><button type="button" class="btn-ghost" data-act="plan-day">Plan my day</button></div>`;
+  h += `<div class="row-actions" style="margin-top:12px"><button type="button" class="btn-ghost" data-act="plan-day">Plan my day</button><button type="button" class="btn-ghost" data-act="plan-week">Plan my week</button></div>`;
   h += '<div class="sect">';
   if (run) {
     const since = run.b.s + (run.k === t ? 0 : -MIN), sec = (n.min - since) * 60;
@@ -1454,7 +1454,7 @@ function renderLife() {
       ${gr.goal && gr.goal.why ? `<p class="goal-why">${esc(gr.goal.why)}</p>` : ''}
       ${gr.projects.map(p => projBlock(p, mins[p.id] || 0) + C.childrenOf(p.id, projItems()).map(k => projBlock(k, mins[k.id] || 0, true)).join('')).join('') || '<p class="note">No projects for this goal yet.</p>'}
       <div class="row-actions"><button type="button" class="btn-text" data-life="add-proj" data-goal="${gr.goal ? gr.goal.id : ''}">+ Project</button></div></section>`).join('') +
-    `<div class="row-actions"><button type="button" class="btn-ghost" data-life="add-goal">+ Goal</button><button type="button" class="btn-ghost" data-life="plan">Plan my day</button></div>`;
+    `<div class="row-actions"><button type="button" class="btn-ghost" data-life="add-goal">+ Goal</button><button type="button" class="btn-ghost" data-life="plan">Plan my day</button><button type="button" class="btn-ghost" data-life="plan-week">Plan my week</button></div>`;
 }
 function projBlock(p, m, isSub) {
   const open = (p.tasks || []).filter(t => !t.done), dn = C.tasksDone(p);
@@ -1539,6 +1539,7 @@ document.addEventListener('click', e => {
   if (a === 'add-goal') openGoal(null);
   if (a === 'edit-goal') openGoal(id);
   if (a === 'plan') openPlanDay(todayKey());
+  if (a === 'plan-week') openPlanWeek();
   if (a === 'restructure') openRestructure();
 });
 document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('.life-graph [data-life]')) { e.preventDefault(); e.target.closest('[data-life]').dispatchEvent(new MouseEvent('click', { bubbles: true })); } });
@@ -1688,9 +1689,15 @@ function planGaps(k) {
   const n = now(), dayFrom = 600, from = k === n.key ? Math.max(dayFrom, Math.ceil((n.min + 5) / 15) * 15) : dayFrom;
   return from < 1380 ? C.freeGaps(S.days, k, TZ, n, from, 1380, 15) : [];
 }
+// Task refs already on a dial from today on, so a planner doesn't place the same task twice.
+function plannedTaskRefs(skipIds = []) {
+  const out = new Set(), t = todayKey();
+  for (let i = 0; i < 14; i++) for (const b of (S.days[addDays(t, i)] && S.days[addDays(t, i)].plan) || []) if (b.task && !skipIds.includes(b.id)) out.add('t:' + b.task.p + ':' + b.task.id);
+  return out;
+}
 function planCandidates(k) {
-  const goals = goalItems();
-  const tasks = C.openTasks(S.projects).map(t => ({ ref: 't:' + t.projectId + ':' + t.id, name: t.t, project: t.project, goal: (goals.find(g => g.id === t.goalId) || {}).name || '', minutes: t.dur || 60, focus: t.focus, c: t.cats[0], task: { p: t.projectId, id: t.id } }));
+  const goals = goalItems(), onDial = plannedTaskRefs();
+  const tasks = C.openTasks(S.projects).filter(t => !onDial.has('t:' + t.projectId + ':' + t.id)).map(t => ({ ref: 't:' + t.projectId + ':' + t.id, name: t.t, project: t.project, goal: (goals.find(g => g.id === t.goalId) || {}).name || '', minutes: t.dur || 60, focus: t.focus, c: t.cats[0], task: { p: t.projectId, id: t.id } }));
   const inbox = (S.inbox.items || []).filter(i => !i.done).map(i => ({ ref: 'i:' + i.id, name: i.t, project: '', goal: '', minutes: i.dur || 60, focus: false, due: !!(i.due && i.due <= k), c: i.c, inbox: i.id }));
   return inbox.filter(i => i.due).concat(tasks, inbox.filter(i => !i.due));
 }
@@ -1799,6 +1806,115 @@ function openPlanDay(k) {
     });
     sh.querySelector('#pc-in').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
     draw(); ask('');
+  });
+}
+
+// Plan my week: Meridian asks what's coming up, then the quick AI fills each day from your map.
+// Plan my day stays the quick re-plan when a day changes. Undo takes the whole week's plan off; your own blocks never move.
+function openPlanWeek() {
+  const n0 = now(), start = n0.min >= 21 * 60 ? addDays(n0.key, 1) : n0.key, keys = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const cands = planCandidates(start), byRef = Object.fromEntries(cands.map(c => [c.ref, c]));
+  const projOf = c => c && c.task && projItems().find(p => p.id === c.task.p);
+  const turns = [{ r: 'ai', t: 'Before I plan ' + shortDate(keys[0]) + ' to ' + shortDate(keys[6]) + ': anything coming up? Appointments, travel, family plans, days off, or a day you want lighter. Give times where you know them.' }];
+  let mine = [], busy = false, aiOff = false;
+  const hmTxt = m => pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60);
+  const allMine = () => keys.flatMap(k => ((S.days[k] && S.days[k].plan) || []).filter(b => mine.includes(b.id)).map(b => ({ k, b })));
+  const sync = () => { mine = allMine().map(x => x.b.id); };
+  const refOf = b => b.task ? 't:' + b.task.p + ':' + b.task.id : b.inboxRef ? 'i:' + b.inboxRef : '';
+  const gapsFor = k => {
+    const n = now(), from = k === n.key ? Math.max(600, Math.ceil((n.min + 5) / 15) * 15) : 600; if (from >= 1380) return [];
+    const d = S.days[k], days = d ? { ...S.days, [k]: { ...d, plan: d.plan.filter(b => !mine.includes(b.id)) } } : S.days;
+    return C.freeGaps(days, k, TZ, n, from, 1380, 15);
+  };
+  openSheet(`<div><h3>Plan my week</h3><div class="sub" id="pw-sub"></div></div>
+    <div class="chat" id="pw-chat" aria-live="polite"></div>
+    <div id="pw-plan"></div>
+    <div class="field"><label for="pw-in" class="lab">Your answer</label><textarea id="pw-in" class="answer" rows="2" placeholder="e.g. Dentist Tuesday 3 pm, Friday off, keep Sunday light"></textarea>
+      <button type="button" class="btn-text" data-x="nothing" id="pw-nothing" style="justify-self:start">Nothing special, plan it</button></div>
+    <div class="sheet-foot"><button type="button" class="btn-text" data-x="clear" id="pw-clear" hidden>Undo this week’s plan</button><span class="grow"></span><button type="button" class="btn-ghost" data-x="send">Send</button><button type="button" class="btn-primary" data-x="done">Done</button></div>`, sh => {
+    const draw = waiting => {
+      sync();
+      const used = allMine().reduce((a, x) => a + x.b.e - x.b.s, 0), free = keys.reduce((a, k) => a + gapsFor(k).reduce((z, g) => z + g.e - g.s, 0), 0);
+      sh.querySelector('#pw-sub').textContent = shortDate(keys[0]) + ' – ' + shortDate(keys[6]) + ' · ' + fmtD(Math.max(0, free - used)) + ' free' + (used ? ' · ' + fmtD(used) + ' planned by Meridian' : '');
+      const chat = sh.querySelector('#pw-chat');
+      chat.innerHTML = turns.map(x => `<div class="msg ${x.r}">${esc(x.t)}</div>`).join('') + (waiting ? '<div class="msg ai wait">Planning your week…</div>' : '');
+      chat.scrollTop = chat.scrollHeight;
+      const by = keys.map(k => ({ k, bl: allMine().filter(x => x.k === k).map(x => x.b).sort((a, b) => a.s - b.s) })).filter(d => d.bl.length);
+      sh.querySelector('#pw-plan').innerHTML = by.length ? `<div class="field"><span class="lab">On your dials</span>${by.map(d => `<div class="pw-day"><div class="pw-dh">${esc(relLabel(d.k) || longDate(d.k))}</div>${d.bl.map(b => `<div class="plan-row"><span class="dot" style="background:${cat(b.c).color}"></span><span><div class="t">${esc(b.t)}</div>${b.event ? '<div class="s note">Event</div>' : (byRef[refOf(b)] ? `<div class="s note">${esc(byRef[refOf(b)].project || 'Inbox')}</div>` : '')}</span><span class="when num">${fmtR(b.s, b.e)}</span></div>`).join('')}</div>`).join('')}</div>` : '';
+      sh.querySelector('#pw-clear').hidden = !by.length;
+      sh.querySelector('#pw-nothing').hidden = turns.length > 1;
+      sh.querySelector('#pw-in').disabled = aiOff; sh.querySelector('[data-x="send"]').disabled = aiOff || busy;
+      sh.querySelector('label[for="pw-in"]').textContent = turns.length > 1 ? 'Change anything' : 'Your answer';
+    };
+    // Replaces Meridian's blocks across the week in one step, so the toast's Undo takes it all back.
+    const apply = (plan, msg) => {
+      change(keys.map(k => 'd-' + k), () => {
+        const next = [];
+        for (const k of keys) {
+          const d = ensureDay(k), want = plan.filter(p => p.day === k), keep = new Set();
+          for (const b of d.plan.filter(b => mine.includes(b.id))) {
+            const hit = want.find(p => !p.done && p.s === b.s && p.e === b.e && (p.ref ? p.ref === refOf(b) : b.event && p.name === b.t));
+            if (hit) { hit.done = true; keep.add(b.id); next.push(b.id); } else logIt(k, 'deleted', b, { from: 'ai' });
+          }
+          d.plan = d.plan.filter(b => !mine.includes(b.id) || keep.has(b.id));
+          for (const p of want) {
+            if (p.done || C.clash(occ(k, 'plan'), p.s, p.e)) continue;
+            let blk;
+            if (p.ref) { const c = byRef[p.ref]; if (!c) continue; blk = { id: newId(), s: p.s, e: p.e, c: c.c || (cats()[0] || {}).id, t: c.name.slice(0, 60) }; if (c.task) blk.task = c.task; if (c.inbox) blk.inboxRef = c.inbox; }
+            else blk = { id: newId(), s: p.s, e: p.e, c: C.guessCat(p.name, cats()) || catIdFor('Home'), t: p.name, event: true };
+            d.plan.push(blk); next.push(blk.id); logIt(k, 'created', blk, { from: 'ai' });
+          }
+        }
+        mine = next;
+      }, msg);
+    };
+    async function ask(text) {
+      if (busy) return; busy = true;
+      turns.push({ r: 'me', t: (text || 'Nothing special this week.').slice(0, 800) });
+      draw(true);
+      const gaps = Object.fromEntries(keys.map(k => [k, gapsFor(k)])), tr = S.settings.trader || {}, n = now();
+      const yb = S.days[addDays(keys[0], -1)] && S.days[addDays(keys[0], -1)].review && S.days[addDays(keys[0], -1)].review.better;
+      const a = !cands.length ? { ok: false, reason: 'empty' } : await aiCall('POST', { purpose: 'plan-week', plan: {
+        nowTime: keys[0] === n.key ? hmTxt(n.min) : '', trader: !!tr.on, goals: goalItems().map(g => g.name), better: yb || '',
+        days: keys.map(k => ({ day: k, label: longDate(k), market: tr.on ? (C.marketDay(k).status === 'open' ? 'market day' : C.marketDay(k).label) : '', gaps: gaps[k].map(g => hmTxt(g.s) + '–' + hmTxt(g.e)),
+          planned: vis(k, 'plan').filter(b => !b.closed && !mine.includes(b.id)).map(b => nameOf(b) + ' ' + fmtR(b.s, b.e)) })),
+        candidates: cands.slice(0, 80).map(c => ({ ref: c.ref, name: c.name, project: c.project, goal: c.goal, minutes: c.minutes, focus: c.focus, weeklyMin: (projOf(c) || {}).weeklyMin || 0 })),
+        current: allMine().map(({ k, b }) => ({ day: k, ref: refOf(b), name: b.event ? b.t : '', start: hmTxt(b.s), end: hmTxt(b.e) })), turns } });
+      busy = false; if (!sh.isConnected) return;
+      if (a.ok && a.data && Array.isArray(a.data.blocks)) {
+        const fit = C.fitWeekPlan(gaps, a.data.blocks, a.data.events || [], r => (byRef[r] || {}).minutes || 0);
+        const plan = fit.placed.concat(fit.events.map(e => ({ ...e, ref: '' })));
+        let reply = String(a.data.reply || '').slice(0, 700) || (plan.length ? 'Here’s your week.' : 'I couldn’t find anything that fits.');
+        if (fit.skipped.length && plan.length) reply += ' (' + fit.skipped.length + ' didn’t fit and ' + (fit.skipped.length === 1 ? 'was' : 'were') + ' left out.)';
+        turns.push({ r: 'ai', t: reply });
+        const had = mine.length;
+        apply(plan, plan.length ? (had ? 'Week updated' : 'Planned ' + fit.placed.length + ' tasks across the week') : (had ? 'Week plan cleared' : null));
+      } else if (a.reason === 'empty') turns.push({ r: 'ai', t: 'Your map has no open tasks to plan yet. Add some in Life, or let Meridian get to know you.' });
+      else if (!mine.length) {
+        // No AI: spread the next task of each focus project over the week. Undo takes it back.
+        aiOff = a.reason === 'off' || a.reason === 'local' || a.reason === 'budget';
+        const plan = [], left = cands.slice();
+        for (const k of keys) { const g = gapsFor(k), free = g.reduce((z, x) => z + x.e - x.s, 0), picks = localPicks(left, free * 0.6).slice(0, 3); const pl = C.placeTasks(g, picks.map(r => ({ id: r, dur: byRef[r].minutes })), 10); for (const p of pl.placed) { plan.push({ day: k, ref: p.id, s: p.s, e: p.e }); left.splice(left.findIndex(c => c.ref === p.id), 1); } }
+        turns.push({ r: 'ai', t: (AI_WHY[a.reason] || AI_WHY.error) + (plan.length ? ' I spread your focus projects’ next tasks over the week instead. Events you mentioned aren’t added; put those on the dial yourself.' : '') });
+        apply(plan, plan.length ? 'Planned ' + plan.length + ' tasks across the week' : null);
+      } else turns.push({ r: 'ai', t: (AI_WHY[a.reason] || AI_WHY.error) + ' Your week is unchanged.' });
+      draw();
+    }
+    const send = () => { const inp = sh.querySelector('#pw-in'), t = inp.value.trim(); if (!t || busy || aiOff) return; inp.value = ''; ask(t); };
+    sh.addEventListener('click', e => {
+      const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return;
+      if (x === 'send') send();
+      if (x === 'nothing' && !busy) ask('');
+      if (x === 'clear') { sync(); if (!mine.length) return; const n = mine.length; apply([], 'Removed ' + n + ' block' + (n === 1 ? '' : 's')); turns.push({ r: 'ai', t: 'I took this week’s plan off your dials. Ask again any time.' }); draw(); }
+      if (x === 'done') {
+        sync(); const placedInbox = allMine().map(x2 => x2.b.inboxRef).filter(Boolean);
+        sheetRoot.innerHTML = '';
+        if (placedInbox.length) { S.inbox.items = S.inbox.items.filter(i => !placedInbox.includes(i.id)); save('inbox'); }
+        S.sel = keys[0]; S.view = 'day'; render();
+      }
+    });
+    sh.querySelector('#pw-in').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+    draw(); setTimeout(() => sh.querySelector('#pw-in')?.focus(), 50);
   });
 }
 
@@ -2011,6 +2127,7 @@ document.addEventListener('click', e => {
   if (act === 'shutdown') openShutdown(0);
   if (act === 'checkins') openCheckins();
   if (act === 'plan-day') openPlanDay(S.sel);
+  if (act === 'plan-week') openPlanWeek();
   if (act === 'add-block') addBlockSheet();
   if (act === 'save-tpl') openSaveTemplate();
   if (act === 'month-prev' || act === 'month-next') { const [y, m] = dateParts(S.monthAnchor || S.sel); const d = new Date(Date.UTC(y, m - 1 + (act === 'month-next' ? 1 : -1), 1)); S.monthAnchor = C.keyFromParts(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); render(); }
@@ -2086,4 +2203,4 @@ setInterval(() => {
 }, 1000);
 
 boot();
-if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, openPlanDay, openProject, openRestructure, S, graph: () => lifeGraph, setAiJob: f => { aiJob = f; }, setAiCall: f => { aiCall = f; } };
+if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, openPlanDay, openPlanWeek, openProject, openRestructure, S, graph: () => lifeGraph, setAiJob: f => { aiJob = f; }, setAiCall: f => { aiCall = f; } };

@@ -557,3 +557,22 @@ export function fitPlanBlocks(gaps, blocks, minutesOf) {
   placed.sort((a, b) => a.s - b.s);
   return { placed, skipped };
 }
+
+/* ---------- Plan my week: check the AI's week before it touches any dial ---------- */
+// gapsByDay: { 'YYYY-MM-DD': [{s,e}] }. blocks: [{day, ref, start, end}]. events: [{day, name, start, end}].
+// Events go first on their day, then tasks; each task at most once in the week. Never outside free time.
+export function fitWeekPlan(gapsByDay, blocks, events, minutesOf) {
+  const placed = [], evs = [], skipped = [], used = new Set();
+  for (const day of Object.keys(gapsByDay || {}).sort()) {
+    const ev = (events || []).filter(e => e && e.day === day).map((e, i) => ({ ...e, ref: 'ev:' + i }));
+    const evLen = Object.fromEntries(ev.map(e => { const s = parseHM(e.start), en = parseHM(e.end); return [e.ref, s != null && en != null && en > s ? en - s : 60]; }));
+    const tasks = (blocks || []).filter(b => b && b.day === day && !used.has(String(b.ref || '')));
+    const r = fitPlanBlocks(gapsByDay[day], ev.concat(tasks), ref => evLen[ref] || minutesOf(ref));
+    for (const p of r.placed) {
+      if (p.ref.startsWith('ev:')) { const e = ev.find(x => x.ref === p.ref); evs.push({ day, name: String(e.name || '').trim().slice(0, 60) || 'Event', s: p.s, e: p.e }); }
+      else { placed.push({ day, ref: p.ref, s: p.s, e: p.e }); used.add(p.ref); }
+    }
+    for (const ref of r.skipped) skipped.push(ref.startsWith('ev:') ? 'event: ' + (ev.find(x => x.ref === ref) || {}).name : ref);
+  }
+  return { placed, events: evs, skipped };
+}
