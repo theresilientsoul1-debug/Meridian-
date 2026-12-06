@@ -313,7 +313,7 @@ export function emptyDoc(id) { return migrateDoc(id, docKind(id) === 'day' ? emp
 /* ---------- events log ---------- */
 // One short line per thing you did: created, moved, rescheduled, skipped, confirmed, partly, rated, deleted.
 // A record for reviews and the coach. Never shown as a score.
-export const LOG_KINDS = ['created', 'moved', 'rescheduled', 'skipped', 'confirmed', 'partly', 'rated', 'deleted'];
+export const LOG_KINDS = ['created', 'moved', 'rescheduled', 'skipped', 'confirmed', 'partly', 'rated', 'deleted', 'reviewed'];
 export const LOG_CAP = 300;
 export function logEntry(kind, atMs, fields = {}) {
   if (!LOG_KINDS.includes(kind)) throw new Error('unknown log kind ' + kind);
@@ -368,5 +368,27 @@ export function templateFromProposal(list, catId, refKey, tz) {
     if (kept.some(k => r.s < k.e && r.e > k.s)) continue;
     kept.push({ s: r.s, e: r.e }); out.push(b);
   }
+  return out;
+}
+
+/* ---------- progress (only grows) ---------- */
+// Confirmed minutes on day `key` in the given categories. Assumed (carried) time never counts.
+export function confirmedMinutes(days, key, catIds, tz, now) {
+  const set = new Set(catIds || []); let m = 0;
+  for (const b of effActual(days, key, tz, now)) if (!b.carried && set.has(b.c)) m += b.e - b.s;
+  return Math.round(m);
+}
+// Total confirmed minutes for a project from `fromKey` through `toKey` (inclusive). A missed day adds nothing.
+export function projectMinutes(days, project, fromKey, toKey, tz, now) {
+  let m = 0;
+  for (let k = fromKey; k <= toKey; k = addDays(k, 1)) if (days[k] || days[addDays(k, -1)]) m += confirmedMinutes(days, k, project.cats, tz, now);
+  return m;
+}
+// Free gaps (at least `min` minutes) on day `key` between `from` and `to`, for suggestions.
+export function freeGaps(days, key, tz, now, from = 480, to = 1380, min = 30) {
+  const busy = occupied(days, key, 'plan', tz, now).filter(b => b.e > from && b.s < to);
+  const out = []; let t = from;
+  for (const b of busy) { if (b.s - t >= min) out.push({ s: t, e: Math.min(b.s, to) }); t = Math.max(t, b.e); }
+  if (to - t >= min) out.push({ s: t, e: to });
   return out;
 }

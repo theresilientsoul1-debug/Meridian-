@@ -1006,6 +1006,7 @@ function maybeGlance(force) {
   const yPending = C.pendingCheckins(S.days, TZ, n).filter(p => p.srcKey < k).length, mk = C.marketDay(k);
   openSheet(`<div><h3>${longDate(k)}</h3><div class="sub">${plan.length ? fmtD(plan.reduce((s, b) => s + b.e - b.s, 0)) + ' planned' : 'Nothing planned yet'}${mk.status !== 'open' && mk.status !== 'weekend' ? ' · ' + mk.label : ''}</div></div>
     ${first ? `<div class="glance-first"><span class="label">${first.s <= n.min ? 'Now' : 'First up at ' + fmtT(first.s)}</span><div class="big">${esc(nameOf(first))}</div><span class="label">${first.f ? 'First step: <span style="color:var(--text)">' + esc(first.f) + '</span>' : fmtR(first.s, first.e)}</span></div>` : '<div class="empty">No blocks yet today. Start from a template or draw on the dial.</div>'}
+    ${(() => { const yb = S.days[addDays(k, -1)] && S.days[addDays(k, -1)].review && S.days[addDays(k, -1)].review.better; return yb && !/^nothing\.?$/i.test(yb) ? `<div class="field"><span class="lab">Last night you said this would make today better</span><p class="note" style="color:var(--text)">${esc(yb)}</p></div>` : ''; })()}
     ${tops.length ? `<div class="field"><span class="lab">What matters most today</span>${tops.map(b => `<div class="ci-row"><span class="dot" style="background:${cat(b.c).color}"></span><div><div class="t">${esc(nameOf(b))}</div><div class="s num">${fmtR(b.s, b.e)}${b.f ? ' · ' + esc(b.f) : ''}</div></div><span></span></div>`).join('')}</div>` : ''}
     ${due.length ? `<div class="field"><span class="lab">From your inbox, due today</span><p class="note" style="color:var(--text)">${due.map(i => esc(i.t)).join(' · ')}</p></div>` : ''}
     ${yPending ? `<button type="button" class="btn-ghost" data-x="ci" style="justify-self:start">${yPending} block${yPending > 1 ? 's' : ''} from yesterday to check in</button>` : ''}
@@ -1017,7 +1018,7 @@ function maybeGlance(force) {
 /* ---------- evening shutdown ---------- */
 function openShutdown(step = 0) {
   const n = now(), today = n.min < 240 ? addDays(n.key, -1) : n.key, tmr = addDays(today, 1);
-  const steps = ['Today', 'Inbox', 'Tomorrow', 'Done'];
+  const steps = ['Today', 'Reflect', 'Inbox', 'Tomorrow', 'Done'];
   const bar = `<div class="steps" aria-hidden="true">${steps.map((_, i) => `<i class="${i <= step ? 'on' : ''}"></i>`).join('')}</div>`;
   const foot = (nextLabel = 'Next') => `<div class="sheet-foot">${step ? '<button type="button" class="btn-text" data-x="back">Back</button>' : '<button type="button" class="btn-text" data-x="close">Not now</button>'}<span class="grow"></span><button type="button" class="btn-primary" data-x="next">${nextLabel}</button></div>`;
   let html = '';
@@ -1027,11 +1028,20 @@ function openShutdown(step = 0) {
     html = `${bar}<div><h3>How today went</h3><div class="sub num">${fmtD(done)} confirmed${assumed ? ' · ' + fmtD(assumed) + ' still assumed' : ''}</div></div>
       ${pend.length ? `<div>${pend.map(p => `<div class="ci-row"><span class="dot" style="background:${cat(p.c).color}"></span><div style="min-width:0"><div class="t">${esc(nameOf(p))}</div><div class="s num">${fmtR(p.s, p.e)}</div></div><div class="seg-ans"><button type="button" class="yes" data-ci="yes" data-k="${p.srcKey}" data-id="${p.id}">Yes</button><button type="button" data-ci="no" data-k="${p.srcKey}" data-id="${p.id}">No</button></div></div>`).join('')}</div><button type="button" class="btn-text" data-x="all" style="justify-self:start">All happened as planned</button>` : '<p class="note">Everything is checked in. Whatever happened today, tomorrow starts clean.</p>'}${foot()}`;
   } else if (step === 1) {
+    const rv = (S.days[today] && S.days[today].review) || {}, prog = focusProgress(today);
+    html = `${bar}<div><h3>Reflect</h3><div class="sub">Two quick questions. Short is fine, and blank is fine.</div></div>
+      ${prog.length ? `<div class="field"><span class="lab">Moved forward</span>${prog.map(p => `<div class="focus-row"><span class="dot" style="background:${cat(p.cats && p.cats[0]).color}"></span><div><div class="t">${esc(p.name)}</div><div class="s note num">${p.today ? '+' + fmtD(p.today) + ' today · ' : ''}${fmtD(p.total)} so far</div></div></div>`).join('')}</div>` : ''}
+      <div class="field"><label for="rv-learned">What did you learn today?</label><textarea id="rv-learned" class="answer" rows="2">${esc(rv.learned || '')}</textarea></div>
+      <div class="field"><label for="rv-better">What would make tomorrow better?</label><textarea id="rv-better" class="answer" rows="2" placeholder="“Nothing” is a fine answer">${esc(rv.better || '')}</textarea></div>
+      <div id="rv-ai">${reviewAIHtml(rv.ai)}</div>
+      ${rv.ai ? '' : '<button type="button" class="btn-ghost" data-x="rv-ask" style="justify-self:start">Ask Meridian for a thought</button>'}
+      <div class="err" id="rv-err" hidden></div>${foot()}`;
+  } else if (step === 3) {
     const items = S.inbox.items.filter(i => !i.done);
     html = `${bar}<div><h3>Empty your head</h3><div class="sub">Give every open task a day, or let it go. Anything still on your mind goes in here too.</div></div>
       <form class="qa" id="sd-ib" autocomplete="off" style="margin:0"><input id="sd-ib-in" type="text" placeholder="Something on your mind…" aria-label="Add to inbox"><button class="btn-ghost" type="submit">Add</button></form>
       ${items.length ? `<div>${items.map(i => `<div class="ci-row" style="grid-template-columns:minmax(0,1fr) auto"><div style="min-width:0"><div class="t">${esc(i.t)}</div><div class="s">${i.due === tmr ? 'Tomorrow' : i.due ? 'Due ' + shortDate(i.due) : 'No day yet'}</div></div><div class="seg-ans"><button type="button" class="${i.due === tmr ? 'yes' : ''}" data-ib="tmr" data-id="${i.id}">Tomorrow</button><button type="button" data-ib="later" data-id="${i.id}">Later</button><button type="button" data-ib="done" data-id="${i.id}">Done</button><button type="button" data-ib="drop" data-id="${i.id}">Drop</button></div></div>`).join('')}</div>` : '<p class="note">Your inbox is empty.</p>'}${foot()}`;
-  } else if (step === 2) {
+  } else if (step === 3) {
     const plan = vis(tmr, 'plan').filter(b => !b.closed && !b.spill), tpls = S.settings.templates || [], mk = C.marketDay(tmr);
     const dueT = S.inbox.items.filter(i => !i.done && i.due === tmr);
     html = `${bar}<div><h3>${longDate(tmr)}</h3><div class="sub">${plan.length ? fmtD(plan.reduce((s, b) => s + b.e - b.s, 0)) + ' planned' : 'Nothing planned yet'}${mk.status !== 'open' ? ' · ' + mk.label : ''}</div></div>
@@ -1046,8 +1056,8 @@ function openShutdown(step = 0) {
       <div class="sheet-foot"><button type="button" class="btn-text" data-x="close">Done</button><span class="grow"></span><button type="button" class="btn-primary" data-x="sleep">Going to sleep</button></div>`;
   }
   openSheet(html, sh => {
-    sh.addEventListener('click', e => {
-      saveFirsts(sh);
+    sh.addEventListener('click', async e => {
+      saveFirsts(sh); saveReview(sh);
       const x = e.target.closest('[data-x]')?.dataset.x;
       if (x === 'next') { openShutdown(step + 1); return; }
       if (x === 'back') { saveFirsts(sh); openShutdown(step - 1); return; }
@@ -1055,30 +1065,88 @@ function openShutdown(step = 0) {
       if (x === 'sleep') { sheetRoot.innerHTML = ''; startTimer('sleep'); return; }
       if (x === 'all') { for (const p of C.pendingCheckins(S.days, TZ, now()).filter(p => p.srcKey <= today)) answerCheckin(p.srcKey, p.id, 'yes'); openShutdown(0); return; }
       if (x === 'open-tmr') { saveFirsts(sh); sheetRoot.innerHTML = ''; S.sel = tmr; S.view = 'day'; render(); return; }
+      if (x === 'rv-ask') { const b = e.target.closest('[data-x]'); b.disabled = true; b.textContent = 'Thinking…'; const a = await aiCall('POST', { purpose: 'review', review: reviewSummary(today, tmr) }); if (!sh.isConnected) return; if (a.ok && a.data) { change(['d-' + today], () => { ensureDay(today).review = { ...(ensureDay(today).review || {}), ai: { reflection: String(a.data.reflection || '').slice(0, 600), suggestions: (a.data.suggestions || []).slice(0, 3), model: a.model } }; }); openShutdown(1); } else { b.disabled = false; b.textContent = 'Ask Meridian for a thought'; const er = sh.querySelector('#rv-err'); er.hidden = false; er.textContent = AI_WHY[a.reason] || AI_WHY.error; } return; }
+      if (x === 'rv-add') { addSuggestions(sh, tmr); openShutdown(1); return; }
       const ci = e.target.closest('[data-ci]'); if (ci) { answerCheckin(ci.dataset.k, ci.dataset.id, ci.dataset.ci); openShutdown(0); return; }
       const ib = e.target.closest('[data-ib]'); if (ib) {
         const it = S.inbox.items.find(i => i.id === ib.dataset.id); if (!it) return;
         checkpoint(['inbox']);
         if (ib.dataset.ib === 'tmr') it.due = tmr; if (ib.dataset.ib === 'later') delete it.due;
         if (ib.dataset.ib === 'done' || ib.dataset.ib === 'drop') S.inbox.items = S.inbox.items.filter(i => i.id !== it.id);
-        save('inbox'); openShutdown(1); return;
+        save('inbox'); openShutdown(2); return;
       }
-      const tp = e.target.closest('[data-tplsd]'); if (tp) { const p = S.settings.templates.find(t => t.id === tp.dataset.tplsd); checkpoint(['d-' + tmr]); applyTemplate(tmr, p); openShutdown(2); return; }
-      const au = e.target.closest('[data-auto]'); if (au) { autoSchedule(au.dataset.auto, tmr); openShutdown(2); return; }
+      const tp = e.target.closest('[data-tplsd]'); if (tp) { const p = S.settings.templates.find(t => t.id === tp.dataset.tplsd); checkpoint(['d-' + tmr]); applyTemplate(tmr, p); openShutdown(3); return; }
+      const au = e.target.closest('[data-auto]'); if (au) { autoSchedule(au.dataset.auto, tmr); openShutdown(3); return; }
       const tc = e.target.closest('[data-top]'); if (tc) {
         const d = ensureDay(tmr), raw = d.plan.find(b => b.id === tc.dataset.top); if (!raw) return;
         if (tc.checked && d.plan.filter(b => b.top).length >= 3) { tc.checked = false; toast('Three is the limit. Untick one first.'); return; }
-        saveFirsts(sh); raw.top = tc.checked || undefined; saveDay(tmr); openShutdown(2);
+        saveFirsts(sh); raw.top = tc.checked || undefined; saveDay(tmr); openShutdown(3);
       }
     });
-    const f = sh.querySelector('#sd-ib'); if (f) f.addEventListener('submit', e => { e.preventDefault(); const v = sh.querySelector('#sd-ib-in').value.trim(); if (!v) return; addInboxItem(v, tmr); openShutdown(1); });
+    const f = sh.querySelector('#sd-ib'); if (f) f.addEventListener('submit', e => { e.preventDefault(); const v = sh.querySelector('#sd-ib-in').value.trim(); if (!v) return; addInboxItem(v, tmr); openShutdown(2); });
   });
+  function saveReview(sh) {
+    const l = sh.querySelector('#rv-learned'), b = sh.querySelector('#rv-better'); if (!l) return;
+    const d = ensureDay(today), old = d.review || {}, learned = l.value.trim().slice(0, 1000), better = b.value.trim().slice(0, 1000);
+    if ((old.learned || '') === learned && (old.better || '') === better) return;
+    d.review = { ...old, learned, better, at: new Date().toISOString() };
+    if (!old.at && (learned || better)) logIt(today, 'reviewed', null);
+    saveDay(today);
+  }
   function saveFirsts(sh) {
     const inputs = sh.querySelectorAll('[data-first]'); if (!inputs.length) return;
     const d = ensureDay(tmr); let changed = false;
     inputs.forEach(inp => { const raw = d.plan.find(b => b.id === inp.dataset.first); if (raw && (raw.f || '') !== inp.value.trim()) { raw.f = inp.value.trim(); changed = true; } });
     if (changed) saveDay(tmr);
   }
+}
+
+/* ---------- daily review helpers ---------- */
+// Focus projects with today's confirmed minutes and the total since the project started. Only grows.
+function focusProgress(k) {
+  const n = now();
+  return ((S.projects && S.projects.items) || []).filter(p => p.focus && p.status !== 'paused').map(p => {
+    const from = (p.createdAt || '').slice(0, 10) || k;
+    return { ...p, today: C.confirmedMinutes(S.days, k, p.cats, TZ, n), total: C.projectMinutes(S.days, p, from < k ? from : k, k, TZ, n) };
+  });
+}
+function reviewSummary(k, tmr) {
+  const n = now(), tt = C.dayTotals(S.days, k, TZ, n), tr = S.settings.trader || {};
+  const hm = m => pad(Math.floor(((m % MIN) + MIN) % MIN / 60)) + ':' + pad(m % 60);
+  return {
+    date: longDate(k), tomorrow: longDate(tmr),
+    learned: (S.days[k] && S.days[k].review && S.days[k].review.learned) || '', better: (S.days[k] && S.days[k].review && S.days[k].review.better) || '',
+    byCat: Object.keys(tt).map(c => ({ name: cat(c).name, planned: Math.round(tt[c].plan), confirmed: Math.round(tt[c].done) })),
+    skipped: vis(k, 'plan').filter(b => b.skipped && !b.spill).map(b => nameOf(b)),
+    projects: focusProgress(k).map(p => ({ name: p.name, goal: p.goal, today: p.today, weekly: p.weeklyMin || 0, nextStep: p.nextStep })),
+    tomorrowPlan: vis(tmr, 'plan').filter(b => !b.closed).map(b => nameOf(b) + ' ' + fmtR(b.s, b.e)),
+    freeTomorrow: C.freeGaps(S.days, tmr, TZ, n).map(g => hm(g.s) + '–' + hm(g.e)),
+    cats: cats().map(c => c.name), trader: !!tr.on
+  };
+}
+function reviewAIHtml(ai) {
+  if (!ai) return '';
+  const sug = (ai.suggestions || []);
+  return `<div class="field"><span class="lab">Meridian</span><p class="finding" style="margin:0">${esc(ai.reflection || '')}</p>
+    ${sug.length ? `<div>${sug.map((x, i) => x.added ? `<div class="pick"><span></span><span><div class="t">${esc(x.name)} <span class="note">· added</span></div></span></div>` : `<label class="pick"><input type="checkbox" data-sug="${i}" checked><span><div class="t">${esc(x.name)} <span class="note num">· ${esc(x.start)}–${esc(x.end)}</span></div><div class="s">${esc(x.why || '')}</div></span></label>`).join('')}</div>
+      ${sug.some(x => !x.added) ? '<button type="button" class="btn-ghost" data-x="rv-add" style="justify-self:start">Add ticked to tomorrow</button>' : ''}` : ''}</div>`;
+}
+// Adds the ticked AI suggestions to tomorrow, only where tomorrow is still free. Nothing moves on its own.
+function addSuggestions(sh, tmr) {
+  const today = addDays(tmr, -1), d0 = ensureDay(today), ai = d0.review && d0.review.ai; if (!ai) return;
+  let added = 0, skipped = 0;
+  change(['d-' + tmr, 'd-' + today], () => {
+    (ai.suggestions || []).forEach((x, i) => {
+      const box = sh.querySelector(`[data-sug="${i}"]`); if (!box || !box.checked || x.added) return;
+      const s0 = C.parseHM(x.start), e0 = C.parseHM(x.end); if (s0 == null || e0 == null) { skipped++; return; }
+      const s1 = C.snap(s0), e1 = C.snap(e0) > s1 ? C.snap(e0) : C.snap(e0) + MIN;
+      if (e1 - s1 < 15 || C.clash(occ(tmr, 'plan'), s1, e1)) { skipped++; return; }
+      const blk = { id: newId(), s: s1, e: e1, c: catIdFor(x.category), t: String(x.name).slice(0, 60) };
+      ensureDay(tmr).plan.push(blk); logIt(tmr, 'created', blk, { from: 'review' }); x.added = true; added++;
+    });
+  }, null);
+  const msg = added ? added + ' added to tomorrow' + (skipped ? ' · ' + skipped + ' couldn\u2019t fit' : '') : skipped ? 'Those times are taken now' : null;
+  if (msg) toast(msg, added > 0);
 }
 
 /* ---------- inbox ---------- */
@@ -1577,4 +1645,4 @@ setInterval(() => {
 }, 1000);
 
 boot();
-if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal };
+if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, S };

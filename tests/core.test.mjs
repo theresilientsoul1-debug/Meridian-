@@ -95,4 +95,19 @@ t('templateFromProposal: snaps, crosses midnight, NY flag, drops overlaps and ba
   assert.deepEqual([out[2].s, out[2].e, out[2].ny], [570, 750, true]);
   assert.deepEqual([out[4].s, out[4].e], [1410, 1500]);
 });
+t('progress: confirmed only, assumed never counts, missed days add nothing', () => {
+  const now = { key: '2026-12-09', min: 0 };
+  const days = {
+    '2026-12-06': C.migrateDoc('d-2026-12-06', { plan: [{ id: 'a', s: 600, e: 720, c: 'study' }], actual: [{ id: 'x', s: 600, e: 690, c: 'study', from: 'a' }] }),
+    '2026-12-07': C.migrateDoc('d-2026-12-07', { plan: [{ id: 'b', s: 600, e: 720, c: 'study' }] }), // assumed only
+    '2026-12-08': C.migrateDoc('d-2026-12-08', { actual: [{ id: 'y', s: 900, e: 960, c: 'study' }, { id: 'z', s: 1000, e: 1100, c: 'gym' }] })
+  };
+  assert.equal(C.confirmedMinutes(days, '2026-12-06', ['study'], TZ, now), 90);
+  assert.equal(C.confirmedMinutes(days, '2026-12-07', ['study'], TZ, now), 0);
+  assert.equal(C.projectMinutes(days, { cats: ['study'] }, '2026-12-01', '2026-12-08', TZ, now), 150);
+});
+t('freeGaps', () => {
+  const days = { '2026-12-10': C.migrateDoc('d-2026-12-10', { plan: [{ id: 'a', s: 600, e: 690, c: 'home' }, { id: 'b', s: 700, e: 715, c: 'home' }] }) };
+  assert.deepEqual(C.freeGaps(days, '2026-12-10', TZ, null), [{ s: 480, e: 600 }, { s: 715, e: 1380 }]);
+});
 console.log(n + ' tests passed');

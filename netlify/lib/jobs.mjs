@@ -1,4 +1,4 @@
-import { cleanTurns, cleanCtx, onboardTurn, onboardProposal } from './prompts.mjs';
+import { cleanTurns, cleanCtx, onboardTurn, onboardProposal, cleanReview, reviewJob } from './prompts.mjs';
 
 // Every AI feature: which prompt it uses and which tier (provider + model) runs it.
 export const PURPOSES = {
@@ -9,6 +9,7 @@ export const PURPOSES = {
     maxTokens: 300
   }),
   onboard: b => { const t = cleanTurns(b.turns); return t && { ...onboardTurn(t, cleanCtx(b.ctx)), tier: 'deep' }; },
+  review: b => reviewJob(cleanReview(b)),
   'onboard-propose': b => { const t = cleanTurns(b.turns); return t && { ...onboardProposal(t, cleanCtx(b.ctx)), tier: 'deep' }; }
 };
 export const MAX_BODY = 80000; // bytes

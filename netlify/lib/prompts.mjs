@@ -89,3 +89,53 @@ ${ctxLine(ctx)}`,
     }
   };
 }
+
+// Evening review: the app sends a compact summary of the day (no raw docs). Answer: one reflection, up to 3 suggestions.
+export function cleanReview(b) {
+  const r = b && typeof b.review === 'object' ? b.review : {};
+  const list = (a, n, f) => (Array.isArray(a) ? a : []).slice(0, n).map(f).filter(Boolean);
+  return {
+    date: clip(r.date, 40), tomorrow: clip(r.tomorrow, 40),
+    learned: clip(r.learned, 600), better: clip(r.better, 600),
+    byCat: list(r.byCat, 12, x => x && clip(x.name, 30) ? { name: clip(x.name, 30), planned: +x.planned || 0, confirmed: +x.confirmed || 0 } : null),
+    skipped: list(r.skipped, 10, x => clip(x, 60)),
+    projects: list(r.projects, 6, x => x && clip(x.name, 60) ? { name: clip(x.name, 60), goal: clip(x.goal, 160), today: +x.today || 0, weekly: +x.weekly || 0, nextStep: clip(x.nextStep, 120) } : null),
+    tomorrowPlan: list(r.tomorrowPlan, 20, x => clip(x, 80)),
+    freeTomorrow: list(r.freeTomorrow, 10, x => clip(x, 40)),
+    cats: list(r.cats, 20, x => clip(x, 30)),
+    trader: !!r.trader
+  };
+}
+export function reviewJob(r) {
+  const h = m => (m / 60).toFixed(1).replace(/\.0$/, '') + 'h';
+  const summary = [
+    `Day: ${r.date}.`,
+    r.byCat.length ? 'Planned vs confirmed: ' + r.byCat.map(c => `${c.name} ${h(c.planned)} planned, ${h(c.confirmed)} confirmed`).join('; ') + '.' : 'Nothing planned or confirmed.',
+    r.skipped.length ? "Didn't happen: " + r.skipped.join(', ') + '.' : '',
+    r.projects.length ? 'Focus projects: ' + r.projects.map(p => `${p.name} (goal: ${p.goal || 'not set'}; today ${h(p.today)}; intends ${h(p.weekly)}/week; next step: ${p.nextStep || 'none'})`).join('; ') + '.' : '',
+    `What they learned: ${r.learned || '(left blank)'}`,
+    `What would make tomorrow better: ${r.better || '(left blank)'}`,
+    `Tomorrow (${r.tomorrow}) already planned: ${r.tomorrowPlan.join('; ') || 'nothing'}.`,
+    `Free time tomorrow: ${r.freeTomorrow.join(', ') || 'none'}.`,
+    `Categories: ${r.cats.join(', ')}.`
+  ].filter(Boolean).join('\n');
+  return {
+    tier: 'quick',
+    system: `${VOICE}
+
+You help with a two-minute evening review. Write:
+- reflection: 2 to 3 short sentences. Notice one true thing from today's numbers or their words, kindly and specifically. If something didn't happen, treat it as information, never failure. No praise inflation, no lecturing.
+- suggestions: 0 to 3 concrete blocks for tomorrow that would move a focus project forward or act on what they said would make tomorrow better. Only inside the free time listed, 24-hour "HH:MM" local times, 30 to 120 minutes each, category from the list. Each has a one-line why. Fewer is better; an empty list is fine if tomorrow already looks right.
+${r.trader ? 'They are a day trader; keep the trading session and the hour before it clear.' : ''}`,
+    messages: [{ role: 'user', content: summary }],
+    maxTokens: 1200,
+    schema: {
+      type: 'object', additionalProperties: false, required: ['reflection', 'suggestions'],
+      properties: {
+        reflection: { type: 'string' },
+        suggestions: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'category', 'start', 'end', 'why'],
+          properties: { name: { type: 'string' }, category: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, why: { type: 'string' } } } }
+      }
+    }
+  };
+}
