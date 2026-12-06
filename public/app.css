@@ -352,6 +352,7 @@ button.ag-row:hover { background: var(--raised); }
 .task input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--ivory); flex: none; }
 .task .tt { flex: 1; min-width: 0; }
 .task .dur { color: var(--faint); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.task .sched-btn { flex: none; min-height: 44px; min-width: 44px; padding: 0 6px; font-size: var(--fs-small); color: var(--muted); }
 .task.done .tt { color: var(--faint); text-decoration: line-through; }
 .plan-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
 .plan-row input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--ivory); }

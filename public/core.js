@@ -558,6 +558,10 @@ export function fitPlanBlocks(gaps, blocks, minutesOf) {
     if (!len || seen.has(ref)) { if (ref) skipped.push(ref); continue; }
     let s = parseHM(b.start), e = parseHM(b.end);
     if (s == null) { skipped.push(ref); continue; }
+    // "00:30" means after midnight when the free time runs past it (late sessions).
+    const late = (gaps || []).some(x => x.e > MIN);
+    if (late && s < 360) s += MIN;
+    if (late && e != null && e < 360) e += MIN;
     s = snap(s); e = e == null ? s + len : snap(e);
     if (e <= s) e = s + snap(len) || s + 15;
     if (e - s > 240) e = s + 240;
@@ -578,7 +582,7 @@ export function fitWeekPlan(gapsByDay, blocks, events, minutesOf) {
   const placed = [], evs = [], skipped = [], used = new Set();
   for (const day of Object.keys(gapsByDay || {}).sort()) {
     const ev = (events || []).filter(e => e && e.day === day).map((e, i) => ({ ...e, ref: 'ev:' + i }));
-    const evLen = Object.fromEntries(ev.map(e => { const s = parseHM(e.start), en = parseHM(e.end); return [e.ref, s != null && en != null && en > s ? en - s : 60]; }));
+    const evLen = Object.fromEntries(ev.map(e => { const s = parseHM(e.start); let en = parseHM(e.end); if (s != null && en != null && en <= s) en += MIN; return [e.ref, s != null && en != null && en > s ? en - s : 60]; }));
     const tasks = (blocks || []).filter(b => b && b.day === day && !used.has(String(b.ref || '')));
     const r = fitPlanBlocks(gapsByDay[day], ev.concat(tasks), ref => evLen[ref] || minutesOf(ref));
     for (const p of r.placed) {
@@ -589,3 +593,30 @@ export function fitWeekPlan(gapsByDay, blocks, events, minutesOf) {
   }
   return { placed, events: evs, skipped };
 }
+
+/* ---------- your real day window (for planners) ---------- */
+// Plan from `from` until the first sleep block starts, or `fallbackEnd` (2 am) when no sleep is planned.
+// Minutes past 1440 are after midnight. Crossing midnight is normal for a trader.
+export function dayWindow(days, key, tz, now, from, fallbackEnd = 1560) {
+  const sleep = occupied(days, key, 'plan', tz, now).filter(b => b.c === 'sleep' && b.s >= from && b.s < 1800).sort((a, b) => a.s - b.s)[0];
+  return { from, to: sleep ? sleep.s : Math.max(fallbackEnd, from) };
+}
+// A block that starts after midnight belongs to the next day's dial.
+// "plan 11 pm to 1 am", "from 22:30 until 00:30", "11pm-1am" -> { s, e } in minutes; e past 1440 when it crosses midnight.
+// Only a clear start AND end count; anything vaguer is left to the AI. Returns null when there is no window.
+export function parseWindow(text) {
+  const t = String(text || '').toLowerCase().replace(/\bmidnight\b/g, '12 am').replace(/\bnoon\b/g, '12 pm');
+  const T = '(\\d{1,2})(?:[:.](\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?';
+  const m = new RegExp('(?:^|[^\\d:])' + T + '\\s*(?:-|–|to|until|till|and)\\s*' + T + '(?![\\d:])').exec(t);
+  if (!m) return null;
+  const conv = (h, mi, ap) => { h = +h; mi = +(mi || 0); if (h > 24 || mi > 59) return null; if (ap) { if (h > 12 || h === 0) return null; const pm = ap[0] === 'p'; h = (h % 12) + (pm ? 12 : 0); } return h * 60 + mi; };
+  let ap1 = m[3], ap2 = m[6];
+  if (!ap1 && !ap2 && !m[2] && !m[5]) return null;                  // "2 to 3" with no am/pm or colon is too vague
+  if (!ap1 && ap2 && +m[1] <= 12) ap1 = (+m[1] % 12) > (+m[4] % 12) && ap2[0] === 'a' ? 'pm' : ap2;   // "11 to 1 am" -> 11 pm
+  let s = conv(m[1], m[2], ap1), e = conv(m[4], m[5], ap2);
+  if (s == null || e == null) return null;
+  s = s % MIN; e = e % MIN; if (e <= s) e += MIN;
+  if (e - s > 16 * 60) return null;
+  return { s: Math.floor(s / 15) * 15, e: Math.ceil(e / 15) * 15 };
+}
+export function splitKey(key, s, e) { return s >= MIN ? { key: addDays(key, 1), s: s - MIN, e: e - MIN } : { key, s, e }; }

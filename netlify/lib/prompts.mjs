@@ -193,7 +193,7 @@ export function cleanPlanChat(b) {
   const list = (a, n, f) => (Array.isArray(a) ? a : []).slice(0, n).map(f).filter(Boolean);
   const hm = x => /^\d{1,2}:\d{2}$/.test(String(x || '').trim()) ? String(x).trim() : '';
   return {
-    date: clip(r.date, 40), nowTime: hm(r.nowTime), better: clip(r.better, 400), trader: !!r.trader,
+    date: clip(r.date, 40), nowTime: hm(r.nowTime), window: clip(r.window, 20), better: clip(r.better, 400), trader: !!r.trader,
     gaps: list(r.gaps, 12, x => clip(x, 20)), freeMin: Math.max(0, Math.min(1440, +r.freeMin || 0)),
     planned: list(r.planned, 24, x => clip(x, 80)), goals: list(r.goals, 4, x => clip(x, 100)),
     candidates: list(r.candidates, 60, x => x && clip(x.ref, 40) && clip(x.name, 120) ? { ref: clip(x.ref, 40), name: clip(x.name, 120), project: clip(x.project, 60), goal: clip(x.goal, 100), minutes: Math.max(15, Math.min(240, +x.minutes || 60)), focus: !!x.focus, due: !!x.due } : null),
@@ -205,7 +205,7 @@ export function planChatJob(r) {
   const name = ref => (r.candidates.find(c => c.ref === ref) || {}).name || ref;
   const lines = r.candidates.map(c => `${c.ref} | ${c.name} | ${c.minutes} min | ${c.project || 'Inbox'}${c.goal ? ' → ' + c.goal : ''}${c.focus ? ' | focus' : ''}${c.due ? ' | due' : ''}`);
   const facts = `Day: ${r.date}.${r.nowTime ? ' It is now ' + r.nowTime + '.' : ''}
-Free time you can use (24-hour): ${r.gaps.join(', ') || 'none'} (${r.freeMin} min in total).
+Free time you can use (24-hour; a range like 22:00–01:30 runs past midnight): ${r.gaps.join(', ') || 'none'} (${r.freeMin} min in total).${r.window ? '\nThey asked to plan only inside ' + r.window + '.' : ''}
 Already on the dial, not yours to move: ${r.planned.join('; ') || 'nothing'}.
 12-week goals: ${r.goals.join('; ') || 'not set'}.
 They said this would make today better: ${r.better || '(nothing noted)'}
@@ -222,6 +222,8 @@ ${lines.join('\n') || '(none)'}`;
 You plan the person's day for them and place tasks straight onto their 24-hour dial. They asked you to decide; they can undo with one tap or ask for changes.
 - blocks: the COMPLETE plan you want on the dial now (it replaces your previous plan). Each block: ref of an open task, start and end as 24-hour "HH:MM", in 15-minute steps.
 - Only inside the free time listed. Blocks never overlap each other. Leave at least 10 minutes between blocks.
+- Free time can run past midnight (they trade late). Write times after midnight as "00:30", "01:15" and so on.
+- If they name a time window ("11 pm to 1 am", "after the close"), put blocks only inside that window and fill it well (up to about 90%).
 - Use about 70% of the free time unless they ask for more or less. One project done well beats three touched.
 - Prefer tasks marked due, then focus projects, then the earliest open tasks of a project. Deep work earlier when possible. Keep each block's length close to the task's length unless they ask.
 - When they ask for a change ("move gym later", "lighter day", "add the course"), change only what they asked and keep the rest where it was.
@@ -273,7 +275,7 @@ ${lines.join('\n') || '(none)'}`;
 You plan the person's whole week so they don't have to plan every day. You place tasks from their map straight onto each day's dial; they can undo with one tap or ask for changes.
 - blocks: the COMPLETE plan you want for the week now (it replaces your previous plan). Each block: day "YYYY-MM-DD", ref of an open task, start and end "HH:MM" in 15-minute steps. Each task appears at most once in the week.
 - events: things they told you are happening (appointments, travel, family) that should block time on their dial: day, short name, start, end. Only what they actually said; skip anything already on the dial. If they gave no time, ask for it in your reply instead of guessing.
-- Only inside each day's free time. Nothing overlaps; leave at least 10 minutes between blocks. Days they said are off or busy get nothing.
+- Only inside each day's free time; free time can run past midnight (write "00:30" for half past midnight, on the same day it started). If they name a window for a day ("Tuesday 11 pm to 1 am"), use only that window that day. Nothing overlaps; leave at least 10 minutes between blocks. Days they said are off or busy get nothing.
 - Use about 60% of each day's free time; lighter on days they asked to keep light. Spread each project across the week toward its weekly intention; keep the order of a project's tasks; focus projects and due items first; deep work earlier in the day.
 - When they ask for a change, change only that and keep the rest where it was.
 - reply: two to four short sentences: what the week looks like, any day you kept light and why, and at most one question if something is unclear. 12-hour times like 2:30 pm. No pressure language.
