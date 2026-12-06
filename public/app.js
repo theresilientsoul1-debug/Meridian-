@@ -1559,7 +1559,7 @@ function openGoal(id) {
         const name = sh.querySelector('#g-name').value.trim().slice(0, 100); if (!name) return;
         const why = sh.querySelector('#g-why').value.trim().slice(0, 200);
         sheetRoot.innerHTML = '';
-        change(['projects'], () => { if (g) { g.name = name; g.why = why; } else S.projects.goals.push({ id: 'g-' + newId(), name, why, createdAt: new Date().toISOString() }); }, 'Saved');
+        change(['projects'], () => { const cur = g && goalItems().find(z => z.id === g.id); if (cur) { cur.name = name; cur.why = why; } else S.projects.goals.push({ id: 'g-' + newId(), name, why, createdAt: new Date().toISOString() }); }, 'Saved');
       }
     });
   });
@@ -1670,13 +1670,14 @@ function openProject(id, goalId, parentId) {
         err(''); toast(keep.length + ' change' + (keep.length === 1 ? '' : 's') + ' applied. Tap Save to keep them.');
       }
       if (x === 'sugg-add') { (sugg || []).forEach((t, i) => { const box = sh.querySelector(`[data-si="${i}"]`); if (box && box.checked) p.tasks.push({ id: 't-' + newId(), t: t.name, dur: t.dur }); }); sugg = null; draw(sh); }
-      if (x === 'pause') { readForm(); p.status = p.status === 'paused' ? 'active' : 'paused'; sheetRoot.innerHTML = ''; change(['projects'], () => { Object.assign(orig, p); }, p.status === 'paused' ? 'Paused. Nothing is lost.' : 'Resumed'); }
+      if (x === 'pause') { readForm(); p.status = p.status === 'paused' ? 'active' : 'paused'; sheetRoot.innerHTML = ''; change(['projects'], () => { const cur = projItems().find(z => z.id === p.id); if (cur) Object.assign(cur, p); }, p.status === 'paused' ? 'Paused. Nothing is lost.' : 'Resumed'); }
       if (x === 'sub') { sheetRoot.innerHTML = ''; openProject(null, orig.goalId, orig.id); }
       if (x === 'del') { sheetRoot.innerHTML = ''; change(['projects'], () => { S.projects.items = projItems().filter(z => z.id !== p.id); projItems().forEach(z => { if (z.parentId === p.id) delete z.parentId; }); }, 'Deleted ' + (orig.name || 'project') + (kids.length ? '. Its sub-projects are kept.' : '')); }
       if (x === 'save') {
         readForm(); if (!p.name) return err('Give the project a name.');
         sheetRoot.innerHTML = '';
-        change(['projects'], () => { if (orig) { for (const k of Object.keys(orig)) delete orig[k]; Object.assign(orig, p); } else S.projects.items.push(p); C.normalizeTree(S.projects); }, 'Saved');
+        // The map may have been reloaded while this sheet was open (sync, or coming back to the app), so write into the current copy.
+        change(['projects'], () => { S.projects ||= C.emptyDoc('projects'); const cur = projItems().find(z => z.id === p.id); if (cur) { for (const k of Object.keys(cur)) delete cur[k]; Object.assign(cur, p); } else S.projects.items.push(p); C.normalizeTree(S.projects); }, 'Saved');
       }
     });
   });
