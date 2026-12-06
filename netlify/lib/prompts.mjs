@@ -42,9 +42,9 @@ export function onboardTurn(turns, ctx) {
     system: `${VOICE}
 
 You are running a short get-to-know-you session (about 8 questions) so Meridian can be set up around this person's real life.
-Cover, in a natural order, one question at a time: who they are and what fills their week; the projects or areas they are working on; what they want from the next 12 weeks (at most 3 goals that matter most); their typical day and fixed times; what has made other planners fail for them; anything else Meridian should know (health, energy, family time) only if they want to share.
+Cover, in this order, one question at a time: who they are and what fills their week; what they want to be true in 12 weeks (at most 3 goals, each an OUTCOME they'd call success, not a project name; if they answer with a project, ask what result it should bring); the projects that move each goal, and any smaller projects inside them; their typical day and fixed times; what has made other planners fail for them; anything else Meridian should know (health, energy, family time) only if they want to share.
 Each reply: one short line that shows you understood (no flattery), then one clear question. Under 60 words. Never ask two questions at once.
-Set ready to true only when you know their main projects, their 12-week goals and their typical day, or when they say they're done. When ready is true, say in the reply that you have enough and they can see the suggested setup now.
+Set ready to true only when you know their 12-week goals as outcomes, the projects behind them and their typical day, or when they say they're done. When ready is true, say in the reply that you have enough and they can see the suggested setup now.
 ${ctxLine(ctx)}
 They have answered ${answers} question${answers === 1 ? '' : 's'} so far.`,
     messages: toMessages(turns),
@@ -65,8 +65,8 @@ export function onboardProposal(turns, ctx) {
 From the get-to-know-you conversation, propose a setup the person will accept or reject item by item.
 - summary: 2 to 4 sentences, second person ("You..."), about who they are and what matters now. Factual, kind, no praise.
 - roles: short labels (e.g. "Trader", "Course creator").
-- goals: their 12-week goals, at most 3, each a short outcome they would recognise ("Launch course module one"), with one line on why it matters to them.
-- projects: every project or life area they named, at most 6. goal is the exact name of the goal it serves, or "" if none. Mark at most 3 as focus. weeklyHours is a realistic intention, not a stretch; 0 if unknown. category must be one of the existing categories or one you add in newCategories. nextStep is one concrete first action under 12 words.
+- goals: their 12-week goals, at most 3, each a short OUTCOME they would recognise ("Launch course module one", "Pass the prop-firm evaluation"), never just a project name, with one line on why it matters to them.
+- projects: every project or life area they named, at most 8. goal is the exact name of the goal it serves, or "" if none. parent is the exact name of another project in your list that this one sits inside as a sub-project (one level only; sub-projects give goal ""), or "" for a top-level project. Mark at most 3 as focus. weeklyHours is a realistic intention, not a stretch; 0 if unknown. category must be one of the existing categories or one you add in newCategories. nextStep is one concrete first action under 12 words.
 - tasks (inside each project): the map they will pick from each day instead of planning from scratch. 3 to 8 small, concrete next tasks in a sensible order, each doable in one sitting (15 to 120 minutes, give minutes). Start each with a verb. Don't invent facts about their work; keep tasks generic where you don't know.
 - newCategories: only categories their life needs that are missing (at most 3).
 - dayTemplate: their typical weekday as blocks that do not overlap, start and end as 24-hour "HH:MM". Blocks may cross midnight (end earlier than start means next day). For anything tied to the New York market, set nyTime true and give the times in New York time (e.g. 09:30); otherwise give local time and nyTime false. Leave unknown parts of the day free rather than inventing.
@@ -82,8 +82,8 @@ ${ctxLine(ctx)}`,
         summary: { type: 'string' },
         roles: { type: 'array', items: { type: 'string' } },
         goals: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'why'], properties: { name: { type: 'string' }, why: { type: 'string' } } } },
-        projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'goal', 'focus', 'weeklyHours', 'category', 'nextStep', 'tasks'],
-          properties: { name: { type: 'string' }, goal: { type: 'string' }, focus: { type: 'boolean' }, weeklyHours: { type: 'number' }, category: { type: 'string' }, nextStep: { type: 'string' },
+        projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'goal', 'parent', 'focus', 'weeklyHours', 'category', 'nextStep', 'tasks'],
+          properties: { name: { type: 'string' }, goal: { type: 'string' }, parent: { type: 'string' }, focus: { type: 'boolean' }, weeklyHours: { type: 'number' }, category: { type: 'string' }, nextStep: { type: 'string' },
             tasks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'minutes'], properties: { name: { type: 'string' }, minutes: { type: 'number' } } } } } } },
         newCategories: { type: 'array', items: { type: 'string' } },
         dayTemplate: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'category', 'start', 'end', 'nyTime'],
@@ -187,6 +187,58 @@ ${lines.join('\n') || '(none)'}` }],
   };
 }
 
+// Plan my day as a conversation: the AI places tasks on the dial itself, and changes them when asked.
+export function cleanPlanChat(b) {
+  const r = b && typeof b.plan === 'object' ? b.plan : {};
+  const list = (a, n, f) => (Array.isArray(a) ? a : []).slice(0, n).map(f).filter(Boolean);
+  const hm = x => /^\d{1,2}:\d{2}$/.test(String(x || '').trim()) ? String(x).trim() : '';
+  return {
+    date: clip(r.date, 40), nowTime: hm(r.nowTime), better: clip(r.better, 400), trader: !!r.trader,
+    gaps: list(r.gaps, 12, x => clip(x, 20)), freeMin: Math.max(0, Math.min(1440, +r.freeMin || 0)),
+    planned: list(r.planned, 24, x => clip(x, 80)), goals: list(r.goals, 4, x => clip(x, 100)),
+    candidates: list(r.candidates, 60, x => x && clip(x.ref, 40) && clip(x.name, 120) ? { ref: clip(x.ref, 40), name: clip(x.name, 120), project: clip(x.project, 60), goal: clip(x.goal, 100), minutes: Math.max(15, Math.min(240, +x.minutes || 60)), focus: !!x.focus, due: !!x.due } : null),
+    current: list(r.current, 20, x => x && clip(x.ref, 40) && hm(x.start) && hm(x.end) ? { ref: clip(x.ref, 40), start: hm(x.start), end: hm(x.end) } : null),
+    turns: list(r.turns, 20, x => x && clip(x.t, 600) ? { r: x.r === 'ai' ? 'ai' : 'me', t: clip(x.t, 600) } : null)
+  };
+}
+export function planChatJob(r) {
+  const name = ref => (r.candidates.find(c => c.ref === ref) || {}).name || ref;
+  const lines = r.candidates.map(c => `${c.ref} | ${c.name} | ${c.minutes} min | ${c.project || 'Inbox'}${c.goal ? ' → ' + c.goal : ''}${c.focus ? ' | focus' : ''}${c.due ? ' | due' : ''}`);
+  const facts = `Day: ${r.date}.${r.nowTime ? ' It is now ' + r.nowTime + '.' : ''}
+Free time you can use (24-hour): ${r.gaps.join(', ') || 'none'} (${r.freeMin} min in total).
+Already on the dial, not yours to move: ${r.planned.join('; ') || 'nothing'}.
+12-week goals: ${r.goals.join('; ') || 'not set'}.
+They said this would make today better: ${r.better || '(nothing noted)'}
+Your current plan (ref | start | end): ${r.current.map(c => `${c.ref} (${name(c.ref)}) ${c.start}–${c.end}`).join('; ') || 'nothing placed yet'}
+Open tasks (ref | task | length | project → goal):
+${lines.join('\n') || '(none)'}`;
+  const msgs = [{ role: 'user', content: facts + '\n\n' + (r.turns.length ? 'Our conversation so far follows.' : 'Plan my day.') }];
+  for (const t of r.turns) { const role = t.r === 'ai' ? 'assistant' : 'user'; if (msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += '\n\n' + t.t; else msgs.push({ role, content: t.t }); }
+  if (msgs[msgs.length - 1].role === 'assistant') msgs.push({ role: 'user', content: 'Go ahead.' });
+  return {
+    tier: 'quick',
+    system: `${VOICE}
+
+You plan the person's day for them and place tasks straight onto their 24-hour dial. They asked you to decide; they can undo with one tap or ask for changes.
+- blocks: the COMPLETE plan you want on the dial now (it replaces your previous plan). Each block: ref of an open task, start and end as 24-hour "HH:MM", in 15-minute steps.
+- Only inside the free time listed. Blocks never overlap each other. Leave at least 10 minutes between blocks.
+- Use about 70% of the free time unless they ask for more or less. One project done well beats three touched.
+- Prefer tasks marked due, then focus projects, then the earliest open tasks of a project. Deep work earlier when possible. Keep each block's length close to the task's length unless they ask.
+- When they ask for a change ("move gym later", "lighter day", "add the course"), change only what they asked and keep the rest where it was.
+- reply: one to three short sentences saying what you placed or changed, using 12-hour times like 2:30 pm. No pressure language. If something they asked for can't fit, say so plainly.
+${r.trader ? 'They are a day trader; the market session and the hour before it are already blocked.' : ''}`,
+    messages: msgs,
+    maxTokens: 2000,
+    schema: {
+      type: 'object', additionalProperties: false, required: ['reply', 'blocks'],
+      properties: {
+        reply: { type: 'string' },
+        blocks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ref', 'start', 'end'], properties: { ref: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' } } } }
+      }
+    }
+  };
+}
+
 // Suggest the next tasks for one project (when the map runs thin).
 export function cleanProject(b) {
   const p = b && typeof b.project === 'object' ? b.project : {};
@@ -242,6 +294,61 @@ What they want changed: ${r.ask}` }],
       properties: {
         name: { type: 'string' }, purpose: { type: 'string' }, weeklyHours: { type: 'number' }, note: { type: 'string' },
         tasks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ref', 'name', 'minutes'], properties: { ref: { type: 'string' }, name: { type: 'string' }, minutes: { type: 'number' } } } }
+      }
+    }
+  };
+}
+
+// Restructure the whole map: rereads the onboarding answers already given (never asks them again), plus any extra
+// words about goals, and proposes goals → projects → sub-projects → new tasks. The app turns this into item-by-item picks.
+export function cleanRestructure(b) {
+  const m = b && typeof b.map === 'object' ? b.map : {};
+  const arr = (a, n) => (Array.isArray(a) ? a : []).slice(0, n);
+  return {
+    turns: cleanTurns(b && b.turns) || [],
+    goalsNote: clip(b && b.goalsNote, 1500), about: clip(b && b.about, 800),
+    goals: arr(m.goals, 6).map(g => g && clip(g.ref, 10) ? { ref: clip(g.ref, 10), name: clip(g.name, 100), why: clip(g.why, 200) } : null).filter(Boolean),
+    projects: arr(m.projects, 24).map(p => p && clip(p.ref, 10) ? { ref: clip(p.ref, 10), name: clip(p.name, 60), goal: clip(p.goal, 10), parent: clip(p.parent, 10), purpose: clip(p.purpose, 200), open: arr(p.open, 12).map(t => clip(t, 100)), done: Math.max(0, +p.done || 0) } : null).filter(Boolean)
+  };
+}
+export function restructureJob(r) {
+  const gName = ref => (r.goals.find(g => g.ref === ref) || {}).name || '';
+  const pName = ref => (r.projects.find(p => p.ref === ref) || {}).name || '';
+  const transcript = r.turns.map(x => (x.r === 'ai' ? 'Meridian: ' : 'Them: ') + x.t).join('\n');
+  return {
+    tier: 'deep',
+    system: `${VOICE}
+
+You are restructuring the person's life map so it reads clearly from the top down: goals, then projects, then sub-projects, then tasks.
+- A goal is an OUTCOME for the next 12 weeks that they would recognise as success ("Pass the prop-firm evaluation", "Train four times a week"), never just the name of a project. At most 3 goals. If an existing goal is only a copy of a project name, rewrite it as the outcome behind it and keep its ref.
+- Every project should serve a goal where it honestly does. A project that serves no goal is fine; leave goal "".
+- Group related projects: a project can sit inside one parent project as a sub-project (one level only). You may propose a new parent project to group several existing ones (ref ""). Sub-projects take their goal from the parent, so give them goal "".
+- Keep every existing project (use its ref) unless it truly belongs inside another as a sub-project. Nothing is ever deleted. Keep names unless a clearer name helps.
+- newTasks: only tasks to ADD (0 to 5 per project), small and concrete, 15 to 120 minutes, each starting with a verb. Don't repeat existing tasks. New parent projects can have 0 tasks.
+- Use the person's own words from the conversation. Don't invent facts about their work.
+- note: two or three plain sentences on what you changed and why.`,
+    messages: [{ role: 'user', content: `What they told Meridian when it got to know them:
+${transcript || '(no conversation saved)'}
+
+About them: ${r.about || 'unknown'}
+What they add now about their goals: ${r.goalsNote || '(nothing extra)'}
+
+Current goals (ref | goal | why):
+${r.goals.map(g => `${g.ref} | ${g.name} | ${g.why || ''}`).join('\n') || '(none)'}
+
+Current projects (ref | name | goal | inside project | what it's for | open tasks | tasks done):
+${r.projects.map(p => `${p.ref} | ${p.name} | ${gName(p.goal) || '-'} | ${pName(p.parent) || '-'} | ${p.purpose || '-'} | ${p.open.join('; ') || '-'} | ${p.done}`).join('\n') || '(none)'}
+
+In your answer, goal and parent are names exactly as you write them in your own goals and projects lists.` }],
+    maxTokens: 10000,
+    schema: {
+      type: 'object', additionalProperties: false, required: ['goals', 'projects', 'note'],
+      properties: {
+        goals: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ref', 'name', 'why'], properties: { ref: { type: 'string' }, name: { type: 'string' }, why: { type: 'string' } } } },
+        projects: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ref', 'name', 'goal', 'parent', 'newTasks'],
+          properties: { ref: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, parent: { type: 'string' },
+            newTasks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'minutes'], properties: { name: { type: 'string' }, minutes: { type: 'number' } } } } } } },
+        note: { type: 'string' }
       }
     }
   };

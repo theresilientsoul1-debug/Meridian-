@@ -129,4 +129,71 @@ t('placeTasks: first fit in order, snaps, breather, reports what did not fit', (
   assert.deepEqual(r.placed, [{ id: 'a', s: 615, e: 675 }, { id: 'b', s: 720, e: 825 }, { id: 'c', s: 840, e: 885 }]);
   assert.deepEqual(r.unplaced, ['d']);
 });
+t('sub-projects: one level, follow the parent goal, no cycles', () => {
+  const m = { goals: [{ id: 'g1', name: 'G' }], items: [{ id: 'a', name: 'A', goalId: 'g1' }, { id: 'b', name: 'B', parentId: 'a' }, { id: 'c', name: 'C', parentId: 'b' }, { id: 'd', name: 'D', parentId: 'd' }] };
+  C.normalizeTree(m);
+  assert.equal(m.items[1].goalId, 'g1');
+  assert.equal(m.items[2].parentId, undefined); // grandchild lifted to top level
+  assert.equal(m.items[3].parentId, undefined);
+  assert.deepEqual(C.childrenOf('a', m.items).map(x => x.id), ['b']);
+});
+t('restructure: separate changes, accept some, never deletes', () => {
+  const map = { goals: [{ id: 'g1', name: 'Gym return', why: '' }], items: [
+    { id: 'p1', name: 'Lance course', goalId: 'g1', tasks: [{ id: 't1', t: 'Watch module 1', dur: 60 }] },
+    { id: 'p2', name: 'SMB course', tasks: [] }, { id: 'p3', name: 'Gym', goalId: 'g1', tasks: [] }] };
+  const refs = { g1: 'g1', p1: 'p1', p2: 'p2', p3: 'p3' };
+  const d = { goals: [{ ref: 'g1', name: 'Train 4x a week by March', why: 'Energy' }, { ref: '', name: 'Become a consistently profitable trader', why: 'Freedom' }],
+    projects: [{ ref: '', name: 'Trading education', goal: 'Become a consistently profitable trader', parent: '', newTasks: [] },
+      { ref: 'p1', name: 'Lance course', goal: '', parent: 'Trading education', newTasks: [{ name: 'Watch module 1', minutes: 60 }, { name: 'Take notes on module 2', minutes: 45 }] },
+      { ref: 'p2', name: 'SMB course', goal: '', parent: 'Trading education', newTasks: [] },
+      { ref: 'p3', name: 'Gym', goal: 'Train 4x a week by March', parent: '', newTasks: [] }] };
+  const ch = C.restructureChanges(map, refs, d);
+  assert.deepEqual(ch.map(c => c.kind), ['goal-edit', 'goal-add', 'proj-add', 'proj-parent', 'proj-tasks', 'proj-parent']);
+  assert.deepEqual(ch[4].tasks.map(t => t.t), ['Take notes on module 2']); // duplicates dropped
+  let n = 0; const keep = ch.filter((c, i) => i !== 5); // untick: SMB stays where it is
+  C.applyRestructure(map, keep, () => 'x' + (++n), '2026-12-06T00:00:00Z');
+  const edu = map.items.find(p => p.name === 'Trading education');
+  assert.equal(map.goals.length, 2); assert.equal(map.goals[0].name, 'Train 4x a week by March');
+  assert.equal(edu.goalId, map.goals[1].id);
+  const lance = map.items.find(p => p.id === 'p1');
+  assert.equal(lance.parentId, edu.id); assert.equal(lance.goalId, edu.goalId); assert.equal(lance.tasks.length, 2);
+  assert.equal(map.items.find(p => p.id === 'p2').parentId, undefined);
+  assert.equal(map.items.length, 4); // nothing removed
+});
+t('restructure: moving a main project carries its sub-projects; links to new goals', () => {
+  const map = { goals: [], items: [{ id: 'a', name: 'A', tasks: [] }, { id: 'b', name: 'B', parentId: 'a', tasks: [] }, { id: 'c', name: 'C', tasks: [] }] };
+  const ch = C.restructureChanges(map, { p1: 'a', p2: 'b', p3: 'c' }, { goals: [{ ref: '', name: 'Ship it', why: '' }], projects: [{ ref: 'p1', name: 'A', goal: '', parent: 'Edu', newTasks: [] }, { ref: '', name: 'Edu', goal: '', parent: '', newTasks: [] }, { ref: 'p3', name: 'C', goal: 'Ship it', parent: '', newTasks: [] }] });
+  assert.deepEqual(ch.map(c => c.kind), ['goal-add', 'proj-parent', 'proj-add', 'proj-goal']);
+  C.applyRestructure(map, ch, (() => { let i = 0; return () => 'n' + (++i); })(), 'now');
+  const edu = map.items.find(p => p.name === 'Edu');
+  assert.equal(map.items.find(p => p.id === 'a').parentId, edu.id);
+  assert.equal(map.items.find(p => p.id === 'b').parentId, edu.id);
+  assert.equal(map.items.find(p => p.id === 'c').goalId, map.goals[0].id);
+});
+t('restructure: a link to a goal you did not accept is skipped', () => {
+  const map = { goals: [], items: [{ id: 'p1', name: 'A', tasks: [] }] };
+  const ch = C.restructureChanges(map, { p1: 'p1' }, { goals: [{ ref: '', name: 'New goal', why: '' }], projects: [{ ref: 'p1', name: 'A', goal: 'New goal', parent: '', newTasks: [] }] });
+  C.applyRestructure(map, ch.filter(c => c.kind !== 'goal-add'), () => 'z', 'now');
+  assert.equal(map.items[0].goalId, undefined);
+});
+t('forceTick: linked nodes settle near their length, others spread', () => {
+  const nodes = [{ x: 0, y: 0, vx: 0, vy: 0, r: 8, charge: 900 }, { x: 5, y: 0, vx: 0, vy: 0, r: 4, charge: 300 }, { x: 0, y: 5, vx: 0, vy: 0, r: 4, charge: 300 }];
+  const links = [{ s: 0, t: 1, len: 60 }, { s: 0, t: 2, len: 60 }];
+  for (let i = 0, a = 1; i < 400; i++, a *= 0.99) C.forceTick(nodes, links, Math.max(a, 0.05));
+  const d = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  assert.ok(d(nodes[0], nodes[1]) > 40 && d(nodes[0], nodes[1]) < 120, 'link length ' + d(nodes[0], nodes[1]));
+  assert.ok(d(nodes[1], nodes[2]) > 40, 'leaves spread');
+  assert.ok(nodes.every(n => Number.isFinite(n.x) && Number.isFinite(n.y)));
+});
+t('fitPlanBlocks: snaps, stays in free time, no overlaps, unknown tasks skipped', () => {
+  const gaps = [{ s: 600, e: 720 }, { s: 900, e: 1080 }];
+  const len = r => ({ a: 60, b: 45, c: 30, d: 90 })[r] || 0;
+  const r = C.fitPlanBlocks(gaps, [
+    { ref: 'a', start: '10:07', end: '11:00' }, { ref: 'b', start: '10:30', end: '11:15' }, // b overlaps a
+    { ref: 'c', start: '12:30', end: '13:00' }, // not in free time
+    { ref: 'd', start: '17:00', end: '19:00' }, // clipped to the gap end
+    { ref: 'x', start: '15:00', end: '15:30' }, { ref: 'b', start: '15:00', end: '' }], len);
+  assert.deepEqual(r.placed, [{ ref: 'a', s: 600, e: 660 }, { ref: 'b', s: 900, e: 945 }, { ref: 'd', s: 1020, e: 1080 }]);
+  assert.deepEqual(r.skipped, ['b', 'c', 'x']);
+});
 console.log(n + ' tests passed');
