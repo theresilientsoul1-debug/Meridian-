@@ -239,6 +239,58 @@ ${r.trader ? 'They are a day trader; the market session and the hour before it a
   };
 }
 
+// Plan my week: asks about the week first (the app shows that question), then fills each day's free time from the map.
+export function cleanPlanWeek(b) {
+  const r = b && typeof b.plan === 'object' ? b.plan : {};
+  const list = (a, n, f) => (Array.isArray(a) ? a : []).slice(0, n).map(f).filter(Boolean);
+  const hm = x => /^\d{1,2}:\d{2}$/.test(String(x || '').trim()) ? String(x).trim() : '';
+  const day = x => /^\d{4}-\d{2}-\d{2}$/.test(String(x || '')) ? String(x) : '';
+  return {
+    nowTime: hm(r.nowTime), trader: !!r.trader, goals: list(r.goals, 4, x => clip(x, 100)), better: clip(r.better, 400),
+    days: list(r.days, 8, d => d && day(d.day) ? { day: day(d.day), label: clip(d.label, 30), market: clip(d.market, 40), gaps: list(d.gaps, 12, x => clip(x, 20)), planned: list(d.planned, 20, x => clip(x, 80)) } : null),
+    candidates: list(r.candidates, 80, x => x && clip(x.ref, 40) && clip(x.name, 120) ? { ref: clip(x.ref, 40), name: clip(x.name, 120), project: clip(x.project, 60), goal: clip(x.goal, 100), minutes: Math.max(15, Math.min(240, +x.minutes || 60)), focus: !!x.focus, due: clip(x.due, 10), weeklyMin: Math.max(0, +x.weeklyMin || 0) } : null),
+    current: list(r.current, 60, x => x && day(x.day) && hm(x.start) && hm(x.end) ? { day: day(x.day), ref: clip(x.ref, 40), name: clip(x.name, 60), start: hm(x.start), end: hm(x.end) } : null),
+    turns: list(r.turns, 20, x => x && clip(x.t, 800) ? { r: x.r === 'ai' ? 'ai' : 'me', t: clip(x.t, 800) } : null)
+  };
+}
+export function planWeekJob(r) {
+  const lines = r.candidates.map(c => `${c.ref} | ${c.name} | ${c.minutes} min | ${c.project || 'Inbox'}${c.goal ? ' → ' + c.goal : ''}${c.focus ? ' | focus' : ''}${c.weeklyMin ? ' | project intends ' + Math.round(c.weeklyMin / 60 * 10) / 10 + 'h/week' : ''}${c.due ? ' | due ' + c.due : ''}`);
+  const days = r.days.map(d => `${d.day} (${d.label}${d.market ? ', ' + d.market : ''}): free ${d.gaps.join(', ') || 'none'}; already on the dial: ${d.planned.join('; ') || 'nothing'}`);
+  const facts = `${r.nowTime ? 'It is now ' + r.nowTime + ' on the first day listed.\n' : ''}The week (24-hour times):
+${days.join('\n')}
+12-week goals: ${r.goals.join('; ') || 'not set'}.
+What they said would make tomorrow better: ${r.better || '(nothing noted)'}
+Your current plan (day | ref or event | start–end): ${r.current.map(c => `${c.day} ${c.ref || 'event: ' + c.name} ${c.start}–${c.end}`).join('; ') || 'nothing placed yet'}
+Open tasks (ref | task | length | project → goal):
+${lines.join('\n') || '(none)'}`;
+  const msgs = [{ role: 'user', content: facts + '\n\nOur conversation follows.' }];
+  for (const t of r.turns) { const role = t.r === 'ai' ? 'assistant' : 'user'; if (msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += '\n\n' + t.t; else msgs.push({ role, content: t.t }); }
+  if (msgs[msgs.length - 1].role === 'assistant') msgs.push({ role: 'user', content: 'Go ahead.' });
+  return {
+    tier: 'quick',
+    system: `${VOICE}
+
+You plan the person's whole week so they don't have to plan every day. You place tasks from their map straight onto each day's dial; they can undo with one tap or ask for changes.
+- blocks: the COMPLETE plan you want for the week now (it replaces your previous plan). Each block: day "YYYY-MM-DD", ref of an open task, start and end "HH:MM" in 15-minute steps. Each task appears at most once in the week.
+- events: things they told you are happening (appointments, travel, family) that should block time on their dial: day, short name, start, end. Only what they actually said; skip anything already on the dial. If they gave no time, ask for it in your reply instead of guessing.
+- Only inside each day's free time. Nothing overlaps; leave at least 10 minutes between blocks. Days they said are off or busy get nothing.
+- Use about 60% of each day's free time; lighter on days they asked to keep light. Spread each project across the week toward its weekly intention; keep the order of a project's tasks; focus projects and due items first; deep work earlier in the day.
+- When they ask for a change, change only that and keep the rest where it was.
+- reply: two to four short sentences: what the week looks like, any day you kept light and why, and at most one question if something is unclear. 12-hour times like 2:30 pm. No pressure language.
+${r.trader ? 'They are a day trader; the market session and the hour before it are already blocked on market days.' : ''}`,
+    messages: msgs,
+    maxTokens: 6000,
+    schema: {
+      type: 'object', additionalProperties: false, required: ['reply', 'blocks', 'events'],
+      properties: {
+        reply: { type: 'string' },
+        blocks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['day', 'ref', 'start', 'end'], properties: { day: { type: 'string' }, ref: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' } } } },
+        events: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['day', 'name', 'start', 'end'], properties: { day: { type: 'string' }, name: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' } } } }
+      }
+    }
+  };
+}
+
 // Suggest the next tasks for one project (when the map runs thin).
 export function cleanProject(b) {
   const p = b && typeof b.project === 'object' ? b.project : {};
