@@ -203,3 +203,46 @@ Suggest the next small tasks for one project. 3 to 6 tasks, in a sensible order,
     schema: { type: 'object', additionalProperties: false, required: ['tasks'], properties: { tasks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'minutes'], properties: { name: { type: 'string' }, minutes: { type: 'number' } } } } } }
   };
 }
+
+// Rework one project: the person says what they don't like; Claude proposes a revised setup they accept change by change.
+export function cleanRework(b) {
+  const p = b && typeof b.project === 'object' ? b.project : {};
+  return {
+    ask: clip(b && b.ask, 1200), about: clip(b && b.about, 600), goals: (Array.isArray(b && b.goals) ? b.goals : []).slice(0, 3).map(x => clip(x, 100)),
+    name: clip(p.name, 60), purpose: clip(p.purpose, 200), goal: clip(p.goal, 100), weeklyHours: Math.max(0, Math.min(60, +p.weeklyHours || 0)),
+    open: (Array.isArray(p.open) ? p.open : []).slice(0, 30).map(t => t && clip(t.ref, 20) ? { ref: clip(t.ref, 20), name: clip(t.name, 120), minutes: Math.max(15, Math.min(240, +t.minutes || 60)) } : null).filter(Boolean),
+    done: (Array.isArray(p.done) ? p.done : []).slice(-15).map(x => clip(x, 100))
+  };
+}
+export function reworkJob(r) {
+  return {
+    tier: 'deep',
+    system: `${VOICE}
+
+The person wants to change how one project is set up. Rework it around what they said. Keep what still works; change only what serves their request.
+- name, purpose (one line: what the project is for), weeklyHours (realistic intention, 0 if unknown).
+- tasks: the full revised list of OPEN tasks in order, 3 to 10, each doable in one sitting (15 to 120 minutes), each starting with a verb. For a task that keeps or edits an existing one, set ref to its ref; for a new task set ref to "".
+- Existing open tasks you leave out will be offered for removal. Done tasks are never touched.
+- note: one or two sentences on what you changed and why, in plain words.
+Don't invent facts about their work; keep tasks generic where you don't know.`,
+    messages: [{ role: 'user', content: `About them: ${r.about || 'unknown'}
+Their 12-week goals: ${r.goals.join('; ') || 'not set'}
+Project: ${r.name}
+What it's for: ${r.purpose || 'not set'}
+Serves goal: ${r.goal || 'none'}
+Hours a week intended: ${r.weeklyHours || 'not set'}
+Open tasks (ref | task | minutes):
+${r.open.map(t => `${t.ref} | ${t.name} | ${t.minutes}`).join('\n') || '(none)'}
+Done so far: ${r.done.join('; ') || 'nothing yet'}
+
+What they want changed: ${r.ask}` }],
+    maxTokens: 6000,
+    schema: {
+      type: 'object', additionalProperties: false, required: ['name', 'purpose', 'weeklyHours', 'tasks', 'note'],
+      properties: {
+        name: { type: 'string' }, purpose: { type: 'string' }, weeklyHours: { type: 'number' }, note: { type: 'string' },
+        tasks: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ref', 'name', 'minutes'], properties: { ref: { type: 'string' }, name: { type: 'string' }, minutes: { type: 'number' } } } }
+      }
+    }
+  };
+}

@@ -1494,7 +1494,31 @@ function openProject(id, goalId) {
   const orig = id ? projItems().find(x => x.id === id) : null;
   const p = orig ? clone(orig) : { id: 'p-' + newId(), name: '', goal: '', goalId: goalId || undefined, focus: false, weeklyMin: 0, cats: [(cats()[0] || {}).id], nextStep: '', status: 'active', createdAt: new Date().toISOString(), tasks: [] };
   p.tasks ||= [];
-  let sugg = null, busy = false;
+  let sugg = null, busy = false, rw = null;
+  const drawRw = sh => {
+    const el = sh.querySelector('#pj-rwout'); if (!rw) { el.innerHTML = ''; return; }
+    el.innerHTML = (rw.note ? `<p class="finding" style="margin:4px 0">${esc(rw.note)}</p>` : '') + (rw.changes.length ? rw.changes.map((c, i) => `<label class="pick"><input type="checkbox" data-rw="${i}" checked><span><div class="t">${esc(c.label)}</div>${c.sub ? `<div class="s">${esc(c.sub)}</div>` : ''}</span></label>`).join('') +
+      '<button type="button" class="btn-ghost" data-x="rw-apply" style="justify-self:start">Apply ticked changes</button><p class="note">Applied changes still need Save.</p>' : '<p class="note">No changes suggested.</p>');
+  };
+  // Turns Claude's revised project into a list of separate changes you can keep or drop.
+  const buildRework = (d, refMap) => {
+    const ch = [], open = p.tasks.filter(t => !t.done);
+    const nm = String(d.name || '').trim().slice(0, 60), pu = String(d.purpose || '').trim().slice(0, 200), wk = Math.round((+d.weeklyHours || 0) * 60);
+    if (nm && nm !== p.name) ch.push({ kind: 'name', v: nm, label: 'Rename to “' + nm + '”', sub: 'Was “' + p.name + '”' });
+    if (pu && pu !== (p.goal || '')) ch.push({ kind: 'purpose', v: pu, label: 'What it’s for: ' + pu, sub: p.goal ? 'Was: ' + p.goal : '' });
+    if (wk && wk !== (p.weeklyMin || 0)) ch.push({ kind: 'weekly', v: wk, label: fmtD(wk) + ' a week', sub: p.weeklyMin ? 'Was ' + fmtD(p.weeklyMin) : 'Not set before' });
+    const order = [], used = new Set();
+    for (const t of (d.tasks || []).slice(0, 12)) {
+      const name = String(t.name || '').trim().slice(0, 120); if (!name) continue;
+      const dur = Math.max(15, Math.min(240, C.snap(+t.minutes || 60))), id = refMap[String(t.ref || '')], old = id && open.find(x => x.id === id);
+      if (old && !used.has(old.id)) {
+        used.add(old.id); order.push(old.id);
+        if (old.t !== name || (old.dur || 60) !== dur) ch.push({ kind: 'edit', id: old.id, t: name, dur, label: 'Change: ' + name + ' · ' + fmtD(dur), sub: 'Was: ' + old.t + ' · ' + fmtD(old.dur || 60) });
+      } else { const nid = 't-' + newId(); order.push(nid); ch.push({ kind: 'add', id: nid, t: name, dur, label: 'Add: ' + name + ' · ' + fmtD(dur) }); }
+    }
+    for (const t of open) if (!used.has(t.id)) ch.push({ kind: 'remove', id: t.id, label: 'Remove: ' + t.t, sub: 'Not in the reworked plan' });
+    return { changes: ch, order, note: String(d.note || '').slice(0, 300) };
+  };
   const draw = sh => {
     sh.querySelector('#pj-tasks').innerHTML = p.tasks.map((t, i) => `<div class="task${t.done ? ' done' : ''}"><input type="checkbox" data-ti="${i}"${t.done ? ' checked' : ''} aria-label="Done: ${esc(t.t)}"><span class="tt">${esc(t.t)}</span><span class="dur">${fmtD(t.dur || 60)}</span><button type="button" class="icon-btn" data-tdel="${i}" aria-label="Remove ${esc(t.t)}" style="width:32px;height:32px"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>`).join('') || '<p class="note">No tasks yet.</p>';
     sh.querySelector('#pj-sugg').innerHTML = sugg ? (sugg.length ? sugg.map((t, i) => `<label class="pick"><input type="checkbox" data-si="${i}" checked><span><div class="t">${esc(t.name)}</div><div class="s">${fmtD(t.dur)}</div></span></label>`).join('') + '<button type="button" class="btn-ghost" data-x="sugg-add" style="justify-self:start">Add ticked</button>' : '<p class="note">No new suggestions right now.</p>') : '';
@@ -1510,6 +1534,9 @@ function openProject(id, goalId) {
     <div class="field"><span class="lab">Tasks</span><div id="pj-tasks"></div>
       <form class="qa" id="pj-add" autocomplete="off" style="margin:0"><input id="pj-add-in" type="text" placeholder="Add a task, e.g. Outline lesson one 45m" aria-label="Add a task"><button class="btn-ghost" type="submit">Add</button></form>
       <button type="button" class="btn-text" data-x="sugg" style="justify-self:start">Suggest next tasks</button><div id="pj-sugg"></div></div>
+    <div class="field"><span class="lab">Rework with AI</span>
+      <textarea id="pj-rw" class="answer" rows="2" placeholder="What don't you like about this setup? e.g. tasks are too big, I want to focus on filming first"></textarea>
+      <button type="button" class="btn-ghost" data-x="rework" style="justify-self:start">Rework it</button><div id="pj-rwout"></div></div>
     <div class="err" id="pj-err" hidden></div>
     <div class="sheet-foot">${orig ? `<button type="button" class="btn-text" data-x="pause">${p.status === 'paused' ? 'Resume' : 'Pause'}</button><button type="button" class="btn-text danger" data-x="del">Delete</button>` : ''}<span class="grow"></span><button type="button" class="btn-text" data-x="cancel">Cancel</button><button type="button" class="btn-primary" data-x="save">Save</button></div>`, sh => {
     draw(sh);
@@ -1532,6 +1559,33 @@ function openProject(id, goalId) {
         busy = false; if (!sh.isConnected) return; b.textContent = 'Suggest next tasks';
         if (a.ok && a.data) { sugg = (a.data.tasks || []).slice(0, 6).map(t => ({ name: String(t.name).slice(0, 120), dur: Math.max(15, Math.min(240, C.snap(+t.minutes || 60))) })); err(''); draw(sh); }
         else err(AI_WHY[a.reason] || AI_WHY.error);
+      }
+      if (x === 'rework') {
+        readForm(); const ask = sh.querySelector('#pj-rw').value.trim();
+        if (!p.name) return err('Give the project a name first.');
+        if (!ask) return err('Say what you’d like changed first.');
+        if (busy) return; busy = true; err(''); const b = e.target.closest('[data-x]'); b.disabled = true; b.textContent = 'Claude is reworking it…';
+        const open = p.tasks.filter(t => !t.done), refMap = {}; open.forEach((t, i) => { refMap['r' + (i + 1)] = t.id; });
+        const a = await aiJob({ purpose: 'project-rework', ask, about: (S.profile && S.profile.about) || '', goals: goalItems().map(g => g.name),
+          project: { name: p.name, purpose: p.goal || '', goal: (goalItems().find(g => g.id === p.goalId) || {}).name || '', weeklyHours: (p.weeklyMin || 0) / 60, open: open.map((t, i) => ({ ref: 'r' + (i + 1), name: t.t, minutes: t.dur || 60 })), done: p.tasks.filter(t => t.done).map(t => t.t) } });
+        busy = false; if (!sh.isConnected) return; b.disabled = false; b.textContent = 'Rework it';
+        if (a.ok && a.data) { rw = buildRework(a.data, refMap); drawRw(sh); } else err(AI_WHY[a.reason] || AI_WHY.error);
+      }
+      if (x === 'rw-apply' && rw) {
+        const keep = rw.changes.filter((c, i) => { const box = sh.querySelector(`[data-rw="${i}"]`); return box && box.checked; });
+        for (const c of keep) {
+          if (c.kind === 'name') sh.querySelector('#pj-name').value = c.v;
+          if (c.kind === 'purpose') sh.querySelector('#pj-what').value = c.v;
+          if (c.kind === 'weekly') { const sel = sh.querySelector('#pj-week'); if (![...sel.options].some(o => +o.value === c.v)) sel.insertAdjacentHTML('beforeend', `<option value="${c.v}">${fmtD(c.v)}</option>`); sel.value = String(c.v); }
+          if (c.kind === 'edit') { const t = p.tasks.find(z => z.id === c.id); if (t) { t.t = c.t; t.dur = c.dur; } }
+          if (c.kind === 'add') p.tasks.push({ id: c.id, t: c.t, dur: c.dur });
+          if (c.kind === 'remove') p.tasks = p.tasks.filter(z => z.id !== c.id);
+        }
+        // Open tasks follow the reworked order; done tasks stay where they were, untouched.
+        const pos = id => { const i = rw.order.indexOf(id); return i < 0 ? 1e6 : i; };
+        const done = p.tasks.filter(t => t.done), open = p.tasks.filter(t => !t.done).sort((a2, b2) => pos(a2.id) - pos(b2.id));
+        p.tasks = done.concat(open); readForm(); rw = null; sh.querySelector('#pj-rw').value = ''; draw(sh); drawRw(sh);
+        err(''); toast(keep.length + ' change' + (keep.length === 1 ? '' : 's') + ' applied. Tap Save to keep them.');
       }
       if (x === 'sugg-add') { (sugg || []).forEach((t, i) => { const box = sh.querySelector(`[data-si="${i}"]`); if (box && box.checked) p.tasks.push({ id: 't-' + newId(), t: t.name, dur: t.dur }); }); sugg = null; draw(sh); }
       if (x === 'pause') { readForm(); p.status = p.status === 'paused' ? 'active' : 'paused'; sheetRoot.innerHTML = ''; change(['projects'], () => { Object.assign(orig, p); }, p.status === 'paused' ? 'Paused. Nothing is lost.' : 'Resumed'); }
@@ -1655,7 +1709,7 @@ async function aiCall(method, body) {
   } catch (_) { return { ok: false, reason: 'offline' }; }
 }
 // Long jobs (onboarding) run in the background on the server; the answer lands in a docs row we read, then delete.
-async function aiJob(body) {
+let aiJob = async function (body) {
   if (mode !== 'cloud' || !sb) return { ok: false, reason: 'local' };
   const jobId = newId() + newId(), id = 'job-' + jobId;
   try {
@@ -1902,4 +1956,4 @@ setInterval(() => {
 }, 1000);
 
 boot();
-if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, openPlanDay, S };
+if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, openPlanDay, openProject, S, setAiJob: f => { aiJob = f; } };
