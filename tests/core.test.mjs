@@ -74,4 +74,25 @@ t('existing behaviour: blocks crossing midnight still visible next day', () => {
 t('defaultSettings is already current', () => {
   const s = C.defaultSettings(TZ); assert.deepEqual(C.migrateDoc('settings', s), s);
 });
+t('parseHM', () => {
+  assert.equal(C.parseHM('09:30'), 570); assert.equal(C.parseHM('0:00'), 0); assert.equal(C.parseHM('24:00'), 1440);
+  assert.equal(C.parseHM('25:00'), null); assert.equal(C.parseHM('9am'), null); assert.equal(C.parseHM(null), null);
+});
+t('templateFromProposal: snaps, crosses midnight, NY flag, drops overlaps and bad times', () => {
+  const ids = { Home: 'home', Study: 'study', Trading: 'trading', Sleep: 'sleep' };
+  const list = [
+    { name: 'Morning routine', category: 'Home', start: '10:00', end: '11:30', nyTime: false },
+    { name: 'Study', category: 'Study', start: '12:07', end: '15:00', nyTime: false },
+    { name: 'Clash', category: 'Study', start: '11:00', end: '12:30', nyTime: false },
+    { name: 'Trading', category: 'Trading', start: '09:30', end: '12:30', nyTime: true },
+    { name: 'Sleep', category: 'Sleep', start: '01:30', end: '09:00', nyTime: false },
+    { name: 'Late', category: 'Sleep', start: '23:30', end: '01:00', nyTime: false },
+    { name: 'Bad', category: 'Home', start: 'noon', end: '13:00', nyTime: false }
+  ];
+  const out = C.templateFromProposal(list, n => ids[n] || 'home', '2026-12-07', TZ);
+  assert.deepEqual(out.map(b => b.t), ['Morning routine', 'Study', 'Trading', 'Sleep', 'Late']);
+  assert.equal(out[1].s, 720);
+  assert.deepEqual([out[2].s, out[2].e, out[2].ny], [570, 750, true]);
+  assert.deepEqual([out[4].s, out[4].e], [1410, 1500]);
+});
 console.log(n + ' tests passed');

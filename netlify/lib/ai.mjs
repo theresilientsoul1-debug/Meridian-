@@ -1,13 +1,27 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { monthKey, budgetLeft } from '../../public/core.js';
 
-// Claude is called only from here. Keys live in Netlify environment variables, never in the app.
-export const MODEL = 'claude-opus-5-5';
-const HARD_CAP = Number(process.env.AI_MONTHLY_TOKEN_CAP || 2000000); // server-side ceiling per person per month
+// AI is called only from the server. Keys live in Netlify environment variables, never in the app or the repo:
+//   ANTHROPIC_API_KEY  (Claude)     GEMINI_API_KEY  (Google Gemini, free tier is fine for quick jobs)
+// Each feature picks a "tier"; each tier maps to a provider and model. Override any tier with an env var,
+// e.g. AI_TIER_QUICK="gemini:gemini-flash-latest" or AI_TIER_DEEP="claude:claude-opus-5-5".
+const TIERS = {
+  deep: { provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },        // onboarding: builds everything else
+  quick: { provider: 'gemini', model: 'gemini-flash-latest', effort: 'low' }     // short everyday jobs
+};
+const FALLBACK = { provider: 'claude', model: 'claude-opus-5-5', effort: 'low' }; // when the quick provider has no key or fails
+const HARD_CAP = Number(process.env.AI_MONTHLY_TOKEN_CAP || 2000000); // server-side ceiling for paid tokens per person per month
 
-export function aiConfigured() { return !!process.env.ANTHROPIC_API_KEY; }
+const hasKey = p => !!(p === 'claude' ? process.env.ANTHROPIC_API_KEY : process.env.GEMINI_API_KEY);
+export function route(tier) {
+  const base = TIERS[tier] || TIERS.quick, env = process.env['AI_TIER_' + String(tier).toUpperCase()];
+  if (env && /^(claude|gemini):[\w.\-]+$/.test(env)) { const [provider, model] = env.split(':'); return { ...base, provider, model }; }
+  return base;
+}
+export function aiConfigured() { return hasKey('claude') || hasKey('gemini'); }
+export function providers() { return { claude: hasKey('claude'), gemini: hasKey('gemini') }; }
 
-// What this person has used this month, and how much they allow (their setting, never above the server cap).
+// Paid (Claude) tokens used this month, and the person's limit (their setting, never above the server cap).
 export async function usage(sb, uid) {
   const month = monthKey(Date.now());
   const [{ data: row }, { data: st }] = await Promise.all([
@@ -19,33 +33,69 @@ export async function usage(sb, uid) {
   const limit = Math.min(wanted, HARD_CAP);
   return { month, used, limit, left: budgetLeft(used, limit), row };
 }
-
 async function record(sb, uid, u, inTok, outTok) {
   const prev = u.row || { input_tokens: 0, output_tokens: 0 };
   await sb.from('ai_usage').upsert({ user_id: uid, month: u.month, input_tokens: prev.input_tokens + inTok, output_tokens: prev.output_tokens + outTok, updated_at: new Date().toISOString() });
 }
 
-// One short call. Returns { ok, text } or { ok: false, reason } — the app carries on without AI either way.
-export async function ask(sb, uid, { system, messages, maxTokens = 1500, effort = 'low' }) {
-  if (!aiConfigured()) return { ok: false, reason: 'off' };
-  const u = await usage(sb, uid);
-  if (u.left < maxTokens + 2000) return { ok: false, reason: 'budget', used: u.used, limit: u.limit };
-  const client = new Anthropic({ timeout: 25000, maxRetries: 1 });
+async function callClaude(r, job) {
+  const client = new Anthropic({ timeout: 10 * 60 * 1000, maxRetries: 1 });
+  const stream = client.beta.messages.stream({
+    model: r.model, max_tokens: job.maxTokens, system: job.system, messages: job.messages,
+    output_config: job.schema ? { effort: r.effort, format: { type: 'json_schema', schema: job.schema } } : { effort: r.effort },
+    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default'
+  });
+  const res = await stream.finalMessage();
+  const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
+  return { text, stop: res.stop_reason === 'refusal' ? 'refusal' : res.stop_reason === 'max_tokens' ? 'max_tokens' : 'ok', inTok: res.usage.input_tokens || 0, outTok: res.usage.output_tokens || 0, paid: true };
+}
+async function callGemini(r, job) {
+  const contents = job.messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+  const generationConfig = { maxOutputTokens: job.maxTokens };
+  if (job.schema) { generationConfig.responseMimeType = 'application/json'; generationConfig.responseJsonSchema = job.schema; }
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(r.model)}:generateContent`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: job.system }] }, contents, generationConfig }),
+    signal: AbortSignal.timeout(25000)
+  });
+  if (!res.ok) { const e = new Error('gemini ' + res.status); e.status = res.status; throw e; }
+  const j = await res.json(), c = j.candidates && j.candidates[0];
+  const text = ((c && c.content && c.content.parts) || []).map(p => p.text || '').join('').trim();
+  const fr = c && c.finishReason;
+  return { text, stop: fr === 'SAFETY' || fr === 'PROHIBITED_CONTENT' ? 'refusal' : fr === 'MAX_TOKENS' ? 'max_tokens' : 'ok', inTok: 0, outTok: 0, paid: false };
+}
+
+// One call. Returns { ok, text | data, model } or { ok: false, reason } — the app carries on without AI either way.
+export async function ask(sb, uid, job) {
+  job = { maxTokens: 1500, tier: 'quick', ...job };
+  let r = route(job.tier);
+  if (!hasKey(r.provider)) r = job.tier === 'quick' && hasKey('claude') ? FALLBACK : null;
+  if (!r) return { ok: false, reason: 'off' };
+  let u = null;
+  const tryRun = async (rr) => {
+    if (rr.provider === 'claude') {
+      u = u || await usage(sb, uid);
+      if (u.left < job.maxTokens + 2000) return { ok: false, reason: 'budget', used: u.used, limit: u.limit };
+    }
+    const out = await (rr.provider === 'claude' ? callClaude(rr, job) : callGemini(rr, job));
+    if (out.paid) await record(sb, uid, u, out.inTok, out.outTok);
+    if (out.stop === 'refusal') return { ok: false, reason: 'declined' };
+    if (out.stop === 'max_tokens') return { ok: false, reason: 'error' };
+    if (job.schema) { try { return { ok: true, data: JSON.parse(out.text), model: rr.model }; } catch (_) { return { ok: false, reason: 'error' }; } }
+    return { ok: true, text: out.text, model: rr.model };
+  };
   try {
-    const res = await client.beta.messages.create({
-      model: MODEL, max_tokens: maxTokens, system, messages,
-      output_config: { effort },
-      betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default'
-    });
-    await record(sb, uid, u, res.usage.input_tokens || 0, res.usage.output_tokens || 0);
-    if (res.stop_reason === 'refusal') return { ok: false, reason: 'declined' };
-    const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
-    return { ok: true, text };
+    return await tryRun(r);
   } catch (e) {
+    // never log personal content: status codes only
+    if (r.provider === 'gemini' && hasKey('claude')) {
+      console.error('ai: gemini failed', e && e.status, '- falling back to Claude');
+      try { return await tryRun(FALLBACK); } catch (e2) { e = e2; }
+    }
     if (e instanceof Anthropic.RateLimitError) return { ok: false, reason: 'busy' };
-    if (e instanceof Anthropic.AuthenticationError) { console.error('ai: key rejected'); return { ok: false, reason: 'off' }; }
-    if (e instanceof Anthropic.APIError) { console.error('ai: api error', e.status); return { ok: false, reason: 'error' }; }
-    console.error('ai: failed', e && e.name); // never log personal content
+    if (e instanceof Anthropic.AuthenticationError) { console.error('ai: Claude key rejected'); return { ok: false, reason: 'off' }; }
+    if (e instanceof Anthropic.APIError) { console.error('ai: Claude api error', e.status); return { ok: false, reason: 'error' }; }
+    console.error('ai: failed', e && (e.status || e.name));
     return { ok: false, reason: 'error' };
   }
 }
