@@ -7,12 +7,12 @@ import { monthKey, budgetLeft } from '../../public/core.js';
 // e.g. AI_TIER_QUICK="gemini:gemini-flash-latest" or AI_TIER_DEEP="claude:claude-opus-5-5".
 const TIERS = {
   deep: { provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },        // onboarding: builds everything else
-  quick: { provider: 'gemini', model: 'gemini-flash-latest', effort: 'low' }     // short everyday jobs
+  quick: { provider: 'gemini', model: 'gemini-flash-lite-latest', effort: 'low' } // short everyday jobs: answers in seconds
 };
 const FALLBACK = { provider: 'claude', model: 'claude-opus-5-5', effort: 'low' }; // only when there is no Gemini key at all
 // Gemini quick jobs: think a little (the default thinks a lot and was timing out), and if Google is overloaded,
 // try the lighter Flash-Lite model once. Never hands a Gemini job to Claude: the person wants quick jobs on Gemini.
-const GEMINI_SPARE = process.env.AI_GEMINI_SPARE || 'gemini-flash-lite-latest';
+const GEMINI_SPARE = process.env.AI_GEMINI_SPARE || 'gemini-flash-latest'; // Flash was taking 20 s+ on the free tier, so it's the spare
 const HARD_CAP = Number(process.env.AI_MONTHLY_TOKEN_CAP || 2000000); // server-side ceiling for paid tokens per person per month
 
 const hasKey = p => !!(p === 'claude' ? process.env.ANTHROPIC_API_KEY : process.env.GEMINI_API_KEY);
@@ -96,7 +96,7 @@ export async function ask(sb, uid, job, opt = {}) {
   };
   // Time per Gemini attempt: background jobs can wait; a normal request must finish inside Netlify's 30 seconds.
   const long = !!opt.background;
-  if (r.provider === 'gemini') r = { ...r, timeout: long ? 90000 : 17000 };
+  if (r.provider === 'gemini') r = { ...r, timeout: long ? 60000 : 17000 };
   try {
     return await tryRun(r);
   } catch (e) {
@@ -104,7 +104,7 @@ export async function ask(sb, uid, job, opt = {}) {
     if (r.provider === 'gemini') {
       console.error('ai: gemini failed', e && e.status, '- trying', GEMINI_SPARE);
       if (r.model !== GEMINI_SPARE && [429, 500, 503, 504, 'timeout', 'network'].includes(e && e.status)) {
-        try { return await tryRun({ ...r, model: GEMINI_SPARE, timeout: long ? 60000 : 9000 }); } catch (e2) { e = e2; console.error('ai: gemini spare failed', e && e.status); }
+        try { return await tryRun({ ...r, model: GEMINI_SPARE, timeout: long ? 90000 : 9000 }); } catch (e2) { e = e2; console.error('ai: gemini spare failed', e && e.status); }
       }
       if (e && (e.status === 429 || e.status === 503 || e.status === 'timeout')) return { ok: false, reason: 'busy' };
       if (e && (e.status === 401 || e.status === 403)) return { ok: false, reason: 'off' };
