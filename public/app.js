@@ -505,6 +505,7 @@ function render() {
   if (S.view === 'month') { renderMonth(); renderReview('review-card-m', 'review-h-m'); return; }
   const mk = C.marketDay(S.sel);
   $('day-title').textContent = longDate(S.sel);
+  { const t0 = todayKey(), pb = $('plan-bar'); if (pb) { pb.hidden = S.sel < t0; $('plan-day-btn').textContent = S.sel === t0 ? 'Plan today' : S.sel === addDays(t0, 1) ? 'Plan tomorrow' : 'Plan ' + shortDate(S.sel); } }
   const tr = S.settings && S.settings.trader, ses = tr && tr.on ? C.sessionLocal(S.sel, tr, TZ) : null;
   $('day-rel').textContent = [relLabel(S.sel), mk.status === 'closed' || mk.status === 'early' ? mk.label : '', ses && !ses.closed ? 'NY open ' + fmtT(ses.open) : ''].filter(Boolean).join(' · ');
   $('go-today').hidden = S.sel === t;
@@ -1769,7 +1770,7 @@ function openPlanDay(k) {
       draw(true);
       const g = gapsNow(), freeMin = g.reduce((a, x) => a + x.e - x.s, 0), tr = S.settings.trader || {}, n = now();
       const yb = S.days[addDays(k, -1)] && S.days[addDays(k, -1)].review && S.days[addDays(k, -1)].review.better;
-      const a = !cands.length || !freeMin ? { ok: false, reason: 'empty' } : await aiCall('POST', { purpose: 'plan-chat', plan: {
+      const a = !cands.length || !freeMin ? { ok: false, reason: 'empty' } : await aiJob({ purpose: 'plan-chat', plan: {
         date: longDate(k), nowTime: k === n.key ? hmTxt(n.min) : '', better: yb || '', trader: !!tr.on, gaps: g.map(x => hmTxt(x.s) + '–' + hmTxt(x.e)), freeMin,
         planned: vis(k, 'plan').filter(b => !b.closed && !mine.includes(b.id)).map(b => nameOf(b) + ' ' + fmtR(b.s, b.e)), goals: goalItems().map(x => x.name),
         candidates: cands.slice(0, 60).map(c => ({ ref: c.ref, name: c.name, project: c.project, goal: c.goal, minutes: c.minutes, focus: c.focus, due: c.due })),
@@ -1874,7 +1875,7 @@ function openPlanWeek() {
       draw(true);
       const gaps = Object.fromEntries(keys.map(k => [k, gapsFor(k)])), tr = S.settings.trader || {}, n = now();
       const yb = S.days[addDays(keys[0], -1)] && S.days[addDays(keys[0], -1)].review && S.days[addDays(keys[0], -1)].review.better;
-      const a = !cands.length ? { ok: false, reason: 'empty' } : await aiCall('POST', { purpose: 'plan-week', plan: {
+      const a = !cands.length ? { ok: false, reason: 'empty' } : await aiJob({ purpose: 'plan-week', plan: {
         nowTime: keys[0] === n.key ? hmTxt(n.min) : '', trader: !!tr.on, goals: goalItems().map(g => g.name), better: yb || '',
         days: keys.map(k => ({ day: k, label: longDate(k), market: tr.on ? (C.marketDay(k).status === 'open' ? 'market day' : C.marketDay(k).label) : '', gaps: gaps[k].map(g => hmTxt(g.s) + '–' + hmTxt(g.e)),
           planned: vis(k, 'plan').filter(b => !b.closed && !mine.includes(b.id)).map(b => nameOf(b) + ' ' + fmtR(b.s, b.e)) })),

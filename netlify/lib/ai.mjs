@@ -9,7 +9,10 @@ const TIERS = {
   deep: { provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },        // onboarding: builds everything else
   quick: { provider: 'gemini', model: 'gemini-flash-latest', effort: 'low' }     // short everyday jobs
 };
-const FALLBACK = { provider: 'claude', model: 'claude-opus-5-5', effort: 'low' }; // when the quick provider has no key or fails
+const FALLBACK = { provider: 'claude', model: 'claude-opus-5-5', effort: 'low' }; // only when there is no Gemini key at all
+// Gemini quick jobs: think a little (the default thinks a lot and was timing out), and if Google is overloaded,
+// try the lighter Flash-Lite model once. Never hands a Gemini job to Claude: the person wants quick jobs on Gemini.
+const GEMINI_SPARE = process.env.AI_GEMINI_SPARE || 'gemini-flash-lite-latest';
 const HARD_CAP = Number(process.env.AI_MONTHLY_TOKEN_CAP || 2000000); // server-side ceiling for paid tokens per person per month
 
 const hasKey = p => !!(p === 'claude' ? process.env.ANTHROPIC_API_KEY : process.env.GEMINI_API_KEY);
@@ -49,15 +52,22 @@ async function callClaude(r, job) {
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
   return { text, stop: res.stop_reason === 'refusal' ? 'refusal' : res.stop_reason === 'max_tokens' ? 'max_tokens' : 'ok', inTok: res.usage.input_tokens || 0, outTok: res.usage.output_tokens || 0, paid: true };
 }
-async function callGemini(r, job) {
+async function callGemini(r, job, timeoutMs = 25000, thinking = true) {
   const contents = job.messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
-  const generationConfig = { maxOutputTokens: job.maxTokens };
+  // Thinking tokens count toward maxOutputTokens, so leave room for them.
+  const generationConfig = { maxOutputTokens: job.maxTokens + 4000 };
+  if (thinking) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
   if (job.schema) { generationConfig.responseMimeType = 'application/json'; generationConfig.responseJsonSchema = job.schema; }
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(r.model)}:generateContent`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: job.system }] }, contents, generationConfig }),
-    signal: AbortSignal.timeout(25000)
-  });
+  let res;
+  try {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(r.model)}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: job.system }] }, contents, generationConfig }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (e) { const err = new Error('gemini timeout'); err.status = e && e.name === 'TimeoutError' ? 'timeout' : 'network'; throw err; }
+  // An older model may not know thinkingLevel: try once without it.
+  if (res.status === 400 && thinking) { const body = await res.text().catch(() => ''); if (/thinking/i.test(body)) return callGemini(r, job, timeoutMs, false); const e = new Error('gemini 400'); e.status = 400; throw e; }
   if (!res.ok) { const e = new Error('gemini ' + res.status); e.status = res.status; throw e; }
   const j = await res.json(), c = j.candidates && j.candidates[0];
   const text = ((c && c.content && c.content.parts) || []).map(p => p.text || '').join('').trim();
@@ -66,7 +76,7 @@ async function callGemini(r, job) {
 }
 
 // One call. Returns { ok, text | data, model } or { ok: false, reason } — the app carries on without AI either way.
-export async function ask(sb, uid, job) {
+export async function ask(sb, uid, job, opt = {}) {
   job = { maxTokens: 1500, tier: 'quick', ...job };
   let r = route(job.tier);
   if (!hasKey(r.provider)) r = job.tier === 'quick' && hasKey('claude') ? FALLBACK : null;
@@ -77,20 +87,28 @@ export async function ask(sb, uid, job) {
       u = u || await usage(sb, uid);
       if (u.left < job.maxTokens + 2000) return { ok: false, reason: 'budget', used: u.used, limit: u.limit };
     }
-    const out = await (rr.provider === 'claude' ? callClaude(rr, job) : callGemini(rr, job));
+    const out = await (rr.provider === 'claude' ? callClaude(rr, job) : callGemini(rr, job, rr.timeout || 25000));
     if (out.paid) await record(sb, uid, u, out.inTok, out.outTok);
     if (out.stop === 'refusal') return { ok: false, reason: 'declined' };
     if (out.stop === 'max_tokens') return { ok: false, reason: 'error' };
     if (job.schema) { try { return { ok: true, data: JSON.parse(out.text), model: rr.model }; } catch (_) { return { ok: false, reason: 'error' }; } }
     return { ok: true, text: out.text, model: rr.model };
   };
+  // Time per Gemini attempt: background jobs can wait; a normal request must finish inside Netlify's 30 seconds.
+  const long = !!opt.background;
+  if (r.provider === 'gemini') r = { ...r, timeout: long ? 90000 : 17000 };
   try {
     return await tryRun(r);
   } catch (e) {
     // never log personal content: status codes only
-    if (r.provider === 'gemini' && hasKey('claude')) {
-      console.error('ai: gemini failed', e && e.status, '- falling back to Claude');
-      try { return await tryRun(FALLBACK); } catch (e2) { e = e2; }
+    if (r.provider === 'gemini') {
+      console.error('ai: gemini failed', e && e.status, '- trying', GEMINI_SPARE);
+      if (r.model !== GEMINI_SPARE && [429, 500, 503, 504, 'timeout', 'network'].includes(e && e.status)) {
+        try { return await tryRun({ ...r, model: GEMINI_SPARE, timeout: long ? 60000 : 9000 }); } catch (e2) { e = e2; console.error('ai: gemini spare failed', e && e.status); }
+      }
+      if (e && (e.status === 429 || e.status === 503 || e.status === 'timeout')) return { ok: false, reason: 'busy' };
+      if (e && (e.status === 401 || e.status === 403)) return { ok: false, reason: 'off' };
+      return { ok: false, reason: 'error' };
     }
     if (e instanceof Anthropic.RateLimitError) return { ok: false, reason: 'busy' };
     if (e instanceof Anthropic.AuthenticationError) { console.error('ai: Claude key rejected'); return { ok: false, reason: 'off' }; }
