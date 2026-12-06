@@ -25,14 +25,16 @@ export default async () => {
       if (settings.tz && settings.tz !== tz) { tz = settings.tz; now = core.zonedNow(Date.now(), tz); }
       const catName = id => ((settings.cats || []).find(c => c.id === id) || { name: 'Block' }).name;
       for (const ev of core.dueEvents(days, settings, tz, now, 3)) {
+        let checked = false;
         if (ev.kind === 'end') {
           const d = days[ev.key.split(':')[0]];
-          if (d && (d.actual || []).some(a => a.from === ev.b.id)) continue; // already checked in
+          checked = !!(d && (d.actual || []).some(a => a.from === ev.b.id)); // already checked in
+          if (checked && !ev.next) continue;
         }
+        const msg = core.eventMessage(ev, days, catName, checked); if (!msg) continue;
         const { error: dup } = await sb.from('push_log').insert({ user_id: uid, key: ev.key });
         if (dup) continue; // sent already
-        const msg = core.eventMessage(ev, days, catName);
-        total += await sendToUser(sb, wp, list, { ...msg, url: '/' + (ev.kind === 'shutdown' ? '#shutdown' : ev.kind === 'end' ? '#checkin' : '') });
+        total += await sendToUser(sb, wp, list, { ...msg, url: '/' + (ev.kind === 'shutdown' ? '#shutdown' : ev.kind === 'end' && !checked ? '#checkin' : '') });
       }
     } catch (e) { console.error('user tick failed', e); }
   }
