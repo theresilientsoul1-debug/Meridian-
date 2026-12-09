@@ -1874,6 +1874,7 @@ function openPlanDay(k) {
       }
     });
     sh.querySelector('#pc-in').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+    addMic(sh, sh.querySelector('#pc-in'));
     draw(); ask('');
   });
 }
@@ -1991,6 +1992,7 @@ function openPlanWeek() {
       }
     });
     sh.querySelector('#pw-in').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+    addMic(sh, sh.querySelector('#pw-in'));
     draw(); setTimeout(() => sh.querySelector('#pw-in')?.focus(), 50);
   });
 }
@@ -2055,6 +2057,53 @@ let aiJob = async function (body) {
     } catch (_) {}
   }
   return { ok: false, reason: 'error' };
+}
+/* ---------- Voice notes: record here, write it down on the server (Web Speech is unreliable on iPhone) ---------- */
+const MIC_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']; // Chrome: webm; iPhone Safari: mp4
+let transcribeCall = async function (blob) {
+  if (mode !== 'cloud' || !sb) return { ok: false, reason: 'local' };
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session && data.session.access_token;
+    const r = await fetch('/api/transcribe', { method: 'POST', headers: { authorization: 'Bearer ' + tok, 'content-type': blob.type || 'audio/webm' }, body: blob });
+    return await r.json().catch(() => ({ ok: false, reason: 'error' }));
+  } catch (_) { return { ok: false, reason: 'offline' }; }
+}
+// A big mic button under a chat box. Tap to talk, tap to stop; the words land in the box so you can fix them, then Send.
+function addMic(sh, inp) {
+  if (!window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return; // typing still works
+  const row = document.createElement('div'); row.className = 'mic-row';
+  row.innerHTML = '<button type="button" class="mic" aria-label="Speak instead of typing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button><span class="note mic-st">Tap to speak</span>';
+  inp.after(row);
+  const btn = row.querySelector('.mic'), st = row.querySelector('.mic-st');
+  let rec = null, stream = null, chunks = [], t0 = 0, tick = null;
+  const set = (state, text) => { btn.classList.toggle('on', state === 'rec'); btn.disabled = state === 'wait'; btn.setAttribute('aria-label', state === 'rec' ? 'Stop and write it down' : 'Speak instead of typing'); st.textContent = text; };
+  const release = () => { clearInterval(tick); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
+  const stop = () => { if (rec && rec.state !== 'inactive') rec.stop(); };
+  const clock = () => { const s = Math.floor((Date.now() - t0) / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); };
+  async function start() {
+    if (inp.disabled) return;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { set('idle', e && e.name === 'NotAllowedError' ? 'The microphone is off for Meridian. Allow it in your phone’s settings, or type instead.' : 'Couldn’t reach the microphone. You can type instead.'); return; }
+    if (!sh.isConnected) { release(); return; }
+    const type = MIC_TYPES.find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    try { rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined); } catch (_) { release(); set('idle', 'This browser can’t record. You can type instead.'); return; }
+    chunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = finish;
+    rec.start(); t0 = Date.now(); set('rec', 'Listening 0:00 · tap to stop');
+    tick = setInterval(() => { if (!sh.isConnected) return stop(); st.textContent = 'Listening ' + clock() + ' · tap to stop'; if (Date.now() - t0 >= 120000) stop(); }, 500);
+  }
+  async function finish() {
+    const blob = new Blob(chunks, { type: (rec && rec.mimeType) || type0() }); rec = null; release();
+    if (!sh.isConnected) return;
+    set('wait', 'Writing it down…');
+    const a = await transcribeCall(blob);
+    if (!sh.isConnected) return;
+    if (a.ok && a.text) { inp.value = (inp.value.trim() ? inp.value.trim() + ' ' : '') + a.text.slice(0, 600); inp.focus(); set('idle', 'Check it, then Send'); }
+    else set('idle', a.ok ? 'I didn’t catch anything. Try again, or type.' : (AI_WHY[a.reason] || AI_WHY.error).replace(' Meridian keeps working as normal.', '') + ' You can type instead.');
+  }
+  const type0 = () => (chunks[0] && chunks[0].type) || 'audio/webm';
+  btn.addEventListener('click', () => rec ? stop() : start());
 }
 const AI_WHY = { off: 'AI isn’t switched on yet. An AI key needs adding in Netlify.', budget: 'This month’s AI budget is used up. Meridian keeps working as normal.', busy: 'AI is busy right now. Try again in a minute.', offline: 'You’re offline. AI needs a connection.', local: 'AI needs you signed in.', declined: 'AI couldn’t answer that one.', error: 'AI didn’t answer. Meridian keeps working as normal.' };
 const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
@@ -2288,4 +2337,4 @@ setInterval(() => {
 }, 1000);
 
 boot();
-if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, openPlanDay, openPlanWeek, openProject, openRestructure, S, graph: () => lifeGraph, setAiJob: f => { aiJob = f; }, setAiCall: f => { aiCall = f; } };
+if (/[?&]test=1\b/.test(location.search)) window.__meridian = { openProposal, openShutdown, addSuggestions, openPlanDay, openPlanWeek, openProject, openRestructure, S, graph: () => lifeGraph, setAiJob: f => { aiJob = f; }, setAiCall: f => { aiCall = f; }, setTranscribe: f => { transcribeCall = f; } };
