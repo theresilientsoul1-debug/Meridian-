@@ -117,3 +117,30 @@ export async function ask(sb, uid, job, opt = {}) {
     return { ok: false, reason: 'error' };
   }
 }
+
+// Speech to text on Gemini (quick and free). Returns { ok, text } or { ok: false, reason }. Never logs the audio or text.
+export async function transcribe(bytes, mime) {
+  if (!hasKey('gemini')) return { ok: false, reason: 'off' };
+  const job = { tier: 'quick', maxTokens: 1200, system: 'You transcribe short voice notes for a personal day planner. Write exactly what the speaker said, in their language, as plain text with normal punctuation. Drop filler words like "um". If there is no speech, reply with nothing.' };
+  const run = async model => {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: job.system }] }, contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime, data: Buffer.from(bytes).toString('base64') } }, { text: 'Transcribe this voice note.' }] }], generationConfig: { maxOutputTokens: job.maxTokens, temperature: 0 } }),
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!res.ok) { const e = new Error('gemini ' + res.status); e.status = res.status; throw e; }
+    const j = await res.json(), c = j.candidates && j.candidates[0];
+    return ((c && c.content && c.content.parts) || []).map(p => p.text || '').join('').trim();
+  };
+  const r = route('quick'), model = r.provider === 'gemini' ? r.model : 'gemini-flash-lite-latest';
+  try { return { ok: true, text: await run(model) }; }
+  catch (e) {
+    console.error('transcribe: gemini failed', e && (e.status || e.name));
+    if (model !== GEMINI_SPARE && e && [429, 500, 503, 504].includes(e.status)) {
+      try { return { ok: true, text: await run(GEMINI_SPARE) }; } catch (e2) { e = e2; console.error('transcribe: spare failed', e && (e.status || e.name)); }
+    }
+    if (e && (e.status === 429 || e.status === 503 || e.name === 'TimeoutError')) return { ok: false, reason: 'busy' };
+    if (e && (e.status === 401 || e.status === 403)) return { ok: false, reason: 'off' };
+    return { ok: false, reason: 'error' };
+  }
+}

@@ -379,3 +379,10 @@ body.lg-lock { overflow: hidden; }
 .plan-bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 6px; }
 .plan-bar[hidden] { display: none; }
 .plan-bar .btn-primary, .plan-bar .btn-ghost { height: 44px; }
+/* Voice notes */
+.mic-row { display: flex; align-items: center; gap: 12px; }
+.mic { width: 52px; height: 52px; flex: none; border-radius: 50%; border: 1px solid #3a3733; background: transparent; color: var(--ivory); display: grid; place-items: center; transition: background 200ms ease, color 200ms ease, border-color 200ms ease; }
+.mic svg { width: 24px; height: 24px; }
+.mic.on { background: var(--ivory); color: var(--on-ivory); border-color: var(--ivory); }
+.mic:disabled { opacity: 0.5; }
+.mic-st { min-width: 0; }

@@ -35,3 +35,12 @@ export async function readJob(req) {
   const job = make(body); if (!job) return { error: 'Nothing to send', status: 400 };
   return { body, job };
 }
+
+// Voice notes for the plan chats: a short recording, sent as raw bytes.
+export const MAX_AUDIO = 4 * 1024 * 1024; // bytes; the app stops recording at 2 minutes, well under this
+const AUDIO_TYPES = ['audio/webm', 'audio/mp4', 'audio/aac', 'audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/x-m4a'];
+// The base audio type ("audio/webm;codecs=opus" -> "audio/webm"), or '' when it isn't one we accept.
+export function audioType(header) {
+  const t = String(header || '').split(';')[0].trim().toLowerCase();
+  return AUDIO_TYPES.includes(t) ? (t === 'audio/x-m4a' ? 'audio/mp4' : t) : '';
+}
